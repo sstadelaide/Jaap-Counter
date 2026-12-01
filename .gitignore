@@ -1,0 +1,6 @@
+dist/
+.env*
+*.zip
+node_modules/
+*backup*.json
+!package-lock.json

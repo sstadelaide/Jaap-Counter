@@ -1,0 +1,204 @@
+(function(){
+'use strict';
+const J=window.Jaap,$=id=>document.getElementById(id),KEY='samuh-jaap-records-v1',fmt=n=>new Intl.NumberFormat('en-AU').format(n),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today=()=>{const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Australia/Adelaide',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());return['year','month','day'].map(k=>parts.find(p=>p.type===k).value).join('-');};
+let state=J.fresh(),week=J.weekOf(today()),page=0,reviewId=null,reviewUnit='count',busy=false,storageError='',exportBusy=false;
+let cloud = null;
+let cloudDirty = false;
+let cloudSaving = false;
+let cloudConflict = false;
+let cloudError = '';
+const hosted = window.JaapCloudConfig?.hosted === true;
+function cloudStatus(message) {
+  $('saved-state').textContent = message;
+  $('cloud-message').textContent = message;
+}
+function queueCloudSave() {
+  if (!cloud || cloud.revision === null) return false;
+  cloudDirty = true;
+  cloudStatus('Changes pending');
+  queueMicrotask(syncCloud);
+  return true;
+}
+async function syncCloud() {
+  if (cloudSaving || cloudConflict || cloudError || !cloudDirty || document.body.classList.contains('cloud-loading')) return;
+  cloudSaving = true;
+  $('cloud-reload').disabled = $('cloud-signout').disabled = true;
+  try {
+    while (cloudDirty) {
+      cloudDirty = false;
+      cloudStatus('Saving to Supabase…');
+      await cloud.save(JSON.parse(JSON.stringify(state)), id => logos.getRecord(id));
+    }
+    cloudStatus('Saved to Supabase');
+  } catch (error) {
+    cloudDirty = true;
+    cloudConflict = !!error.conflict;
+    cloudError = error.message;
+    cloudStatus(cloudConflict ? 'Cloud conflict — your changes have not been saved' : 'Cloud save failed');
+    notice(cloudError + (cloudConflict ? '' : ' Use Retry save or Download backup in Settings.'), true);
+  } finally {
+    cloudSaving = false;
+    $('cloud-reload').disabled = $('cloud-signout').disabled = false;
+    $('cloud-retry').hidden = !cloudError || cloudConflict;
+  }
+}
+async function openCloud() {
+  const {records, images, updatedAt} = await cloud.load();
+  // Keep cloud uploads in memory. A fresh browser gets them from Supabase after sign-in.
+  await logos.restoreRecords(images);
+  state = records;
+  week = state.rows.length ? J.weekOf(state.rows[state.rows.length - 1].date) : J.weekOf(today());
+  page = 0;
+  cloudDirty = false;
+  cloudConflict = false;
+  cloudError = '';
+  $('cloud-retry').hidden = true;
+  $('notice').hidden = true;
+  $('cloud-gate').hidden = true;
+  document.body.classList.remove('cloud-locked');
+  render();
+  showView(location.hash.slice(1) || 'overview');
+  await logos.refresh();
+  cloudStatus(updatedAt ? 'Saved to Supabase' : 'Cloud register ready');
+  if (!updatedAt) notice('This shared register is empty. Use Settings & backup → Restore backup to bring in your local records.');
+}
+function lockCloud(message = '') {
+  document.body.classList.add('cloud-locked');
+  $('cloud-gate').hidden = false;
+  $('cloud-auth-error').textContent = message;
+}
+async function startCloud() {
+  $('cloud-controls').hidden = false;
+  const form = $('cloud-signin');
+  try { cloud = new window.JaapCloud.Client(window.JaapCloudConfig); }
+  catch (error) { form.hidden = true; lockCloud(error.message); return; }
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    $('cloud-auth-error').textContent = '';
+    $('cloud-enter').disabled = true;
+    try {
+      await cloud.emailSignIn(form.elements.email.value.trim());
+      $('cloud-auth-status').textContent = 'Check your email and open the link in this browser.';
+    } catch (error) {
+      await cloud.signOut().catch(() => {});
+      lockCloud(error.message);
+    } finally { $('cloud-enter').disabled = false; }
+  });
+  $('cloud-reload').addEventListener('click', async () => {
+    if (cloudSaving) return;
+    if (cloudDirty && !await confirmAction('Reload the shared register?',
+      'This will discard unsaved changes on this tab. Download a backup first if you need those changes.',
+      'Reload cloud version')) return;
+    if (cloudSaving) return;
+    $('cloud-reload').disabled = $('cloud-signout').disabled = true;
+    $('cloud-retry').disabled = true;
+    document.body.classList.add('cloud-loading');
+    try { await openCloud(); }
+    catch (error) { notice(error.message, true); }
+    finally { document.body.classList.remove('cloud-loading'); $('cloud-reload').disabled = $('cloud-signout').disabled = $('cloud-retry').disabled = false; }
+  });
+  $('cloud-retry').addEventListener('click', () => {
+    cloudError = '';
+    $('cloud-retry').hidden = true;
+    syncCloud();
+  });
+  $('cloud-signout').addEventListener('click', async () => {
+    if (cloudSaving) return;
+    if (cloudDirty && !await confirmAction('Sign out?',
+      'This will discard unsaved changes on this tab. Download a backup first if you need them.',
+      'Sign out')) return;
+    if (cloudSaving) return;
+    lockCloud();
+    await cloud.signOut().catch(() => {});
+    state = J.fresh();
+    logos.clearUploaded();
+    cloudDirty = cloudConflict = false;
+    cloudError = '';
+    render();
+  });
+  window.addEventListener('beforeunload', event => {
+    if (cloudDirty || cloudSaving) { event.preventDefault(); event.returnValue = ''; }
+  });
+  lockCloud();
+  $('cloud-enter').disabled = true;
+  try { if (await cloud.resume()) await openCloud(); }
+  catch (error) { await cloud.signOut().catch(() => {}); lockCloud(error.message); }
+  finally { $('cloud-enter').disabled = false; }
+}
+
+try{const saved=hosted?null:localStorage.getItem(KEY);if(saved)state=J.validateBackup(JSON.parse(saved));}catch(e){storageError='Saved records could not be loaded. Restore a backup before importing more files. '+e.message;}
+if(state.rows.length)week=J.weekOf(state.rows[state.rows.length-1].date);
+const logos=new window.JaapBranding.Manager({volatile:hosted,getState:()=>state,commit:branding=>{const previous=state.settings.branding;state.settings.branding=branding;if(!save()){state.settings.branding=previous;return false;}return true;},onReady:()=>{renderPoster();logos.paintHeader();},notice,confirm:confirmAction});
+function notice(message,warning=false){$('notice').textContent=message;$('notice').className='notice'+(warning?' warning':'');$('notice').hidden=false;}
+function save(){if(hosted)return queueCloudSave();try{localStorage.setItem(KEY,JSON.stringify(state));$('saved-state').textContent='Saved on this browser';return true;}catch(e){$('saved-state').textContent='Not saved — download a backup';notice('Browser storage is unavailable or full. Download a backup now to preserve these records.',true);return false;}}
+function weeks(){const values=new Set([J.weekOf(state.settings.startDate),J.weekOf(today()),week,...state.rows.filter(r=>r.date>=state.settings.startDate).map(r=>J.weekOf(r.date))]);return[...values].sort().reverse();}
+function weekText(w){return J.dateLabel(w).replace(/ \d{4}$/,'')+' – '+J.dateLabel(J.shift(w,6));}
+function renderWeeks(){$('week-select').innerHTML=weeks().map(w=>'<option value="'+w+'">'+esc(weekText(w))+(state.weeks[w]&&!state.weeks[w].stale?' · Final':'')+'</option>').join('');$('week-select').value=week;}
+function showView(name){if(!['overview','records','poster','settings'].includes(name))name='overview';document.querySelectorAll('.view').forEach(el=>el.hidden=el.id!=='view-'+name);document.querySelectorAll('.nav').forEach(el=>el.classList.toggle('active',el.dataset.view===name));const copy={overview:['EVERY CHANT COUNTS','Together, one mantra.','A simple home for your daily counts and weekly milestones.'],records:['A RECORD OF EVERY CONTRIBUTION','Every count, accounted for.','Review daily submissions and keep a clear record of the week.'],poster:['A MILESTONE TO SHARE','Our devotion, in a picture.','A weekly update, ready for your WhatsApp group.'],settings:['YOUR LOCAL WORKSPACE','A little setup. A lasting record.','Manage the counting period, poster wording and saved records.']}[name];$('view-eyebrow').textContent=copy[0];$('view-title').textContent=copy[1];$('view-description').textContent=copy[2];if(name==='settings')fillSettings();if(location.hash!=='#'+name)history.replaceState(null,'','#'+name);window.scrollTo(0,0);}
+function render(){renderWeeks();const s=J.summary(state,week);renderGoal(s);$('start-label').textContent=J.dateLabel(state.settings.startDate);$('week-range').textContent=weekText(week);$('stat-week').textContent=fmt(s.weekly);$('stat-week-detail').textContent=s.included+' included daily '+(s.included===1?'submission':'submissions');$('stat-overall').textContent=fmt(s.overall);$('overall-label').textContent=s.final&&!s.unfinished?'OVERALL · FINALISED':'OVERALL · DRAFT';$('stat-overall-detail').textContent=s.unfinished?s.unfinished+' earlier week(s) still need finalising':'Previous finalised weeks + this week';$('stat-review').textContent=fmt(s.pending);$('stat-review-detail').textContent=s.pending?'Flagged entries are outside these totals':'All entries for this week have been reviewed';const pendingAll=state.rows.filter(r=>r.date>=state.settings.startDate&&r.status==='pending').length;$('nav-pending').textContent=pendingAll;$('nav-pending').hidden=!pendingAll;renderDaily(s);renderLocations(s);renderRecords();renderHistory();$('routine-text').textContent=s.pending?'Check '+s.pending+' flagged '+(s.pending===1?'entry':'entries')+', then finalise the week and download your poster.':s.rows.length?'Your records are ready. Open Weekly poster to finalise and share.':'Import a chat export to start your first weekly record.';renderPoster(s);fillSettings();logos.render();}
+function renderGoal(s){const goal=state.settings.goal||5000000,pct=s.overall/goal*100;$('goal-target').textContent=fmt(goal);$('goal-earned').textContent=fmt(s.overall)+' counted together'+(s.final&&!s.unfinished?'':' · draft');$('goal-percent').textContent=new Intl.NumberFormat('en-AU',{maximumFractionDigits:2}).format(pct)+'%';$('goal-fill').style.width=Math.min(100,pct)+'%';$('goal-track').setAttribute('aria-valuemax',goal);$('goal-track').setAttribute('aria-valuenow',Math.min(goal,s.overall));$('goal-remaining').textContent=s.overall>=goal?'Our shared target has been reached.':fmt(goal-s.overall)+' to reach our target';}
+function renderDaily(s){const days=Array.from({length:7},(_,i)=>{const date=J.shift(week,i);return{date,total:J.sum(s.rows.filter(r=>r.date===date))};}),max=Math.max(1,...days.map(d=>d.total));$('daily-chart').innerHTML=days.map((d,i)=>'<div class="day-column" title="'+esc(J.dateLabel(d.date)+': '+fmt(d.total))+'"><span class="value">'+fmt(d.total)+'</span><div class="bar '+(!d.total?'zero':'')+'" style="height:'+Math.max(4,Math.round(d.total/max*122))+'px"></div><span>'+['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i]+'</span></div>').join('');}
+function renderLocations(s){const list=Object.entries(s.locations).sort((a,b)=>b[1]-a[1]),max=Math.max(1,...list.map(x=>x[1]));$('location-list').innerHTML=list.length?list.map(([name,n])=>'<div class="location-row"><span>'+esc(name)+'</span><strong>'+fmt(n)+'</strong><div class="location-track"><i style="width:'+(n/max*100).toFixed(1)+'%"></i></div></div>').join(''):'<div class="empty">Your community totals will appear here<br>after counts are imported and reviewed.</div>';}
+function filteredRows(){const query=$('search').value.trim().toLowerCase(),status=$('status-filter').value;return J.rowsForWeek(state,week).filter(r=>(status==='all'||r.status===status)&&(!query||[r.person,r.sender,r.location,r.body].join(' ').toLowerCase().includes(query))).sort((a,b)=>a.date.localeCompare(b.date)||a.line-b.line);}
+function renderRecords(){const rows=filteredRows(),size=40;page=Math.max(0,Math.min(page,Math.ceil(rows.length/size)-1));$('records-body').innerHTML=rows.slice(page*size,(page+1)*size).map(r=>'<tr><td>'+esc(J.dateLabel(r.date).replace(/ \d{4}$/,''))+'<small>'+esc(r.time)+'</small></td><td>'+esc(r.person)+'<small>'+esc(r.reviewed?r.note||'Reviewed':r.warnings[0]||'Daily submission')+'</small></td><td>'+esc(r.location||'Not supplied')+'</td><td class="numeric">'+(r.count===null?'—':fmt(r.count))+(r.unit==='mala'?'<small>malas</small>':'')+'</td><td><span class="status '+r.status+'">'+({included:'Included',pending:'Needs review',excluded:'Excluded'}[r.status])+'</span></td><td><button class="button secondary compact" data-review="'+esc(encodeURIComponent(r.id))+'">'+(r.status==='pending'?'Review':'Edit')+'</button></td></tr>').join('')||'<tr><td colspan="6" class="empty">No entries match this week and filter.</td></tr>';$('record-count').textContent=rows.length?((page*size+1)+'–'+Math.min((page+1)*size,rows.length)+' of '+rows.length+' entries'):'0 entries';$('prev-page').disabled=page===0;$('next-page').disabled=(page+1)*size>=rows.length;$('export-csv').disabled=!rows.length;}
+function renderHistory(){$('import-history').innerHTML=state.imports.length?state.imports.slice().reverse().map(r=>'<div class="import-row"><div><strong>'+esc(r.name)+'</strong><small>'+esc(new Date(r.at).toLocaleString('en-AU',{timeZone:'Australia/Adelaide'}))+' · '+(r.format==='mdy'?'Month/day':'Day/month')+' dates</small></div><span>'+r.added+' new · '+r.updated+' updated · '+r.duplicate+' already recorded<br>'+r.beforeStart+' before start · '+r.ignored+' non-count messages</span></div>').join(''):'<p class="muted">No files imported yet. Export your group chat without media, then drop the .txt file above.</p>';}
+function fillSettings(){const form=$('settings-form');for(const name of ['startDate','dateFormat','openingBalance','goal','title','subtitle','occasion','footer'])form.elements[name].value=state.settings[name];$('poster-theme').value=state.settings.theme;}
+async function importFile(file){if(busy)return;busy=true;try{if(!/\.txt$/i.test(file.name))throw Error('Choose the .txt chat export. If WhatsApp gave you a ZIP, extract it first.');if(file.size>30*1024*1024)throw Error('Choose a chat text file smaller than 30 MB.');const result=J.importChat(state,await file.text(),file.name);state=result.state;const active=state.rows.filter(r=>r.date>=state.settings.startDate);if(active.length)week=J.weekOf(active[active.length-1].date);page=0;const stored=save();render();showView('overview');if(stored)notice('Import complete: '+result.result.added+' new entries, '+result.result.updated+' changed entries, '+result.result.duplicate+' already recorded. '+J.summary(state,week).pending+' entries in the selected week need review.');}catch(e){notice(e.message,true);}finally{busy=false;$('chat-file').value='';}}
+function openReview(id){const r=state.rows.find(x=>x.id===id);if(!r)return;reviewId=id;reviewUnit=r.unit;const f=$('review-form');for(const name of ['date','person','location','count','note'])f.elements[name].value=r[name]??'';f.elements.status.value=r.status==='pending'?'included':r.status;$('review-original').textContent=r.date+' · '+r.time+' · '+r.sender+'\n\n'+r.body;$('review-warnings').innerHTML=r.warnings.map(w=>'<p>'+esc(w)+'</p>').join('');$('review-warnings').hidden=!r.warnings.length;$('mala-conversion').hidden=r.unit!=='mala';$('review-error').textContent='';$('conversion-factor').value='108';$('review-dialog').showModal();}
+function confirmAction(title,message,action){return new Promise(resolve=>{const d=$('confirm-dialog');$('confirm-title').textContent=title;$('confirm-text').textContent=message;$('confirm-action').textContent=action;d.returnValue='';d.addEventListener('close',()=>resolve(d.returnValue==='ok'),{once:true});d.showModal();});}
+function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+function renderMapLocations(){
+ const data=window.JaapMap.buildData(state,week),all=[...data.locations,...data.unmapped].sort((a,b)=>a.name.localeCompare(b.name));
+ $('map-location-fields').innerHTML=all.map((l,i)=>'<div class="map-location-row" data-location="'+esc(encodeURIComponent(l.name))+'"><strong>'+esc(l.name)+(Number.isFinite(l.lat)?'':'<small class="error">Needs a map pin</small>')+'</strong><label>Latitude<input data-coordinate="lat" type="number" min="-90" max="90" step="any" value="'+(l.lat??'')+'" placeholder="e.g. -34.93" required></label><label>Longitude<input data-coordinate="lon" type="number" min="-180" max="180" step="any" value="'+(l.lon??'')+'" placeholder="e.g. 138.60" required></label><label>Colour<input data-coordinate="color" type="color" value="'+window.JaapMap.hueToHex(l.hue)+'"></label></div>').join('')||'<p class="muted">Import and include location counts to manage their pins here.</p>';
+}
+function renderPoster(s=J.summary(state,week)){
+ const theme=state.settings.theme,data=window.JaapMap.draw($('poster'),state,week,logos.watermark()),final=s.final&&!s.unfinished&&!data.unmapped.length;logos.draw($('poster'),theme);logos.paintHeader();
+ $('poster-status').textContent=final?'Finalised world map':'Draft world map';
+ $('poster-warning').textContent=data.unmapped.length?'Add coordinates under Map locations & colours for: '+data.unmapped.map(l=>l.name).join(', ')+'.':s.pending?s.pending+' flagged entries are excluded from this preview. Review them before finalising.':s.unfinished?'Finalise the earlier reporting weeks to include them in the overall total.':final?'Ready to share. Pin colours stay consistent; each glow brightens with its count.':'Finalise the week when all daily counts have been received. Draft downloads are clearly marked.';
+ $('finalise-tag').textContent=final?'FINALISED':s.stale?'CHANGES TO REVIEW':'DRAFT';
+ $('finalise-description').textContent=data.unmapped.length?'Set the map pins for '+data.unmapped.length+' location(s) first.':s.pending?'Review '+s.pending+' flagged entries before finalising.':s.unfinished?'Finalise '+s.unfinished+' earlier reporting week(s) first.':final?'Saved at '+new Date(state.weeks[week].finalisedAt).toLocaleString('en-AU',{timeZone:'Australia/Adelaide'})+'.':fmt(s.weekly)+' will be saved as this week’s total.';
+ $('finalise-week').disabled=!!s.pending||!!s.unfinished||!!data.unmapped.length||!s.rows.length||final;
+ $('finalise-week').textContent=final?'Week finalised':'Finalise week';
+ $('download-png').disabled=exportBusy||!s.rows.length||!logos.ready(theme);$('download-jpeg').disabled=$('download-png').disabled;
+ const exportWidth=state.settings.exportWidth||7680;$('export-size').value=exportWidth;$('poster-resolution').textContent='Download: '+fmt(exportWidth)+' × '+fmt(exportWidth*9/16)+' px · 16:9';$('background-enabled').checked=state.settings.backgroundEnabled!==false;$('background-source').value=state.settings.watermarkSource||'pattern';$('background-opacity').value=Math.round((state.settings.backgroundOpacity??.18)*100);$('background-opacity-value').textContent=$('background-opacity').value+'%';$('map-basis').value=state.settings.mapBasis||'overall';$('glow-target').value=state.settings.glowTarget||100000;renderMapLocations();
+}
+
+document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>showView(b.dataset.view)));document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>showView(b.dataset.go)));window.addEventListener('hashchange',()=>showView(location.hash.slice(1)));$('week-select').addEventListener('change',()=>{week=$('week-select').value;page=0;render();});$('choose-chat').addEventListener('click',e=>{e.stopPropagation();$('chat-file').click();});$('drop-zone').addEventListener('click',()=>$('chat-file').click());$('drop-zone').addEventListener('keydown',e=>{if(e.target!==$('drop-zone'))return;if(e.key==='Enter'||e.key===' '){e.preventDefault();$('chat-file').click();}});$('chat-file').addEventListener('change',()=>{if($('chat-file').files[0])importFile($('chat-file').files[0]);});['dragenter','dragover'].forEach(type=>$('drop-zone').addEventListener(type,e=>{e.preventDefault();$('drop-zone').classList.add('dragging');}));['dragleave','drop'].forEach(type=>$('drop-zone').addEventListener(type,e=>{e.preventDefault();$('drop-zone').classList.remove('dragging');}));$('drop-zone').addEventListener('drop',e=>{if(e.dataTransfer.files.length!==1){notice('Drop one WhatsApp .txt export at a time.',true);return;}importFile(e.dataTransfer.files[0]);});document.addEventListener('dragover',e=>e.preventDefault());document.addEventListener('drop',e=>e.preventDefault());
+$('search').addEventListener('input',()=>{page=0;renderRecords();});$('status-filter').addEventListener('change',()=>{page=0;renderRecords();});$('prev-page').addEventListener('click',()=>{page--;renderRecords();});$('next-page').addEventListener('click',()=>{page++;renderRecords();});$('records-body').addEventListener('click',e=>{const b=e.target.closest('[data-review]');if(b)openReview(decodeURIComponent(b.dataset.review));});['cancel-review','close-review'].forEach(id=>$(id).addEventListener('click',()=>$('review-dialog').close()));
+$('convert-mala').addEventListener('click',()=>{const f=$('review-form'),factor=+$('conversion-factor').value,value=+f.elements.count.value;if(!Number.isSafeInteger(factor)||factor<=0||!Number.isSafeInteger(value)||value<=0||!Number.isSafeInteger(value*factor)){$('review-error').textContent='Enter valid whole numbers for the malas and conversion factor.';return;}f.elements.count.value=value*factor;f.elements.note.value=(f.elements.note.value+' Converted '+value+' malas × '+factor+'.').trim();reviewUnit='count';$('mala-conversion').hidden=true;$('review-error').textContent='';});
+$('review-form').addEventListener('submit',e=>{e.preventDefault();const f=e.currentTarget,r=state.rows.find(row=>row.id===reviewId),count=f.elements.count.value===''?null:+f.elements.count.value,status=f.elements.status.value;if(!J.validDate(f.elements.date.value)||f.elements.date.value<state.settings.startDate){$('review-error').textContent='Choose a date on or after the Shibir start date.';return;}if(status==='included'&&(!Number.isSafeInteger(count)||count<=0||reviewUnit==='mala')){$('review-error').textContent=reviewUnit==='mala'?'Convert the malas to a confirmed chant count, or exclude this entry.':'Enter a positive whole-number count.';return;}if(count!==null&&(!Number.isSafeInteger(count)||count<0)){$('review-error').textContent='Enter a valid whole-number count.';return;}Object.assign(r,{date:f.elements.date.value,person:f.elements.person.value.trim(),location:f.elements.location.value.trim(),count,unit:reviewUnit,status,note:f.elements.note.value.trim(),reviewed:status!=='pending'});J.invalidateWeeks(state);save();$('review-dialog').close();render();});
+$('finalise-week').addEventListener('click',async()=>{const s=J.summary(state,week);let message='Save '+fmt(s.weekly)+' for '+weekText(week)+'? This week will be counted once in the overall total.';if(J.shift(week,6)>=today())message+=' This reporting week has not yet ended; confirm that all intended submissions have been received.';if(!await confirmAction('Finalise this week?',message,'Finalise week'))return;try{J.finalise(state,week);save();render();notice('Week finalised. Your poster is ready to download.');}catch(e){notice(e.message,true);}});
+$('poster-theme').addEventListener('change',()=>{state.settings.theme=$('poster-theme').value;save();renderPoster();});
+for(const [id,type,ext]of[['download-png','image/png','png'],['download-jpeg','image/jpeg','jpg']])$(id).addEventListener('click',async()=>{
+ if(exportBusy)return;
+ exportBusy=true;
+ const button=$(id),previousText=button.textContent;
+ button.textContent='Generating image…';
+ renderPoster();
+ let output;
+ try{
+  if(document.fonts?.ready)await document.fonts.ready;
+  const exportWeek=week,exportTheme=state.settings.theme,exportWidth=state.settings.exportWidth||7680;
+  if(!logos.ready(exportTheme))throw Error('Wait for the logo images to finish loading, then download again.');
+  output=document.createElement('canvas');output.width=exportWidth;output.height=exportWidth*9/16;
+  window.JaapMap.draw(output,state,exportWeek,logos.watermark());
+  logos.draw(output,exportTheme);
+  const s=J.summary(state,exportWeek),draft=!(s.final&&!s.unfinished&&!window.JaapMap.buildData(state,exportWeek).unmapped.length);
+  const blob=await new Promise((resolve,reject)=>output.toBlob(value=>value?resolve(value):reject(Error('This resolution could not be generated. Try the 4K option.')),type,type==='image/jpeg'?1:undefined));
+  download(blob,'samuh-jaap-week-ending-'+J.shift(exportWeek,6)+(draft?'-draft':'')+'-'+exportWidth+'x'+output.height+'.'+ext);
+ }catch(e){notice(e.message||'The image could not be generated. Try the 4K option.',true);}
+ finally{if(output){output.width=0;output.height=0;}exportBusy=false;button.textContent=previousText;renderPoster();}
+});
+
+$('settings-form').addEventListener('submit',e=>{e.preventDefault();const f=e.currentTarget,balance=+f.elements.openingBalance.value,goal=+f.elements.goal.value;if(!J.validDate(f.elements.startDate.value)||!Number.isSafeInteger(balance)||balance<0||!Number.isSafeInteger(goal)||goal<1){notice('Enter a valid start date, a positive whole-number target and a whole-number opening balance.',true);return;}for(const name of ['startDate','dateFormat','title','subtitle','occasion','footer'])state.settings[name]=f.elements[name].value.trim();state.settings.openingBalance=balance;state.settings.goal=goal;J.invalidateWeeks(state);save();render();notice('Settings saved. If you moved the start date earlier, import the chat again to pick up earlier messages.');});
+$('export-csv').addEventListener('click',()=>download(new Blob([J.csv(filteredRows())],{type:'text/csv;charset=utf-8'}),'samuh-jaap-'+week+'.csv'));$('backup').addEventListener('click',async()=>{try{const backup=await logos.exportState(state);download(new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),'samuh-jaap-backup-'+today()+'.json');}catch(e){notice(e.message,true);}});$('restore').addEventListener('click',()=>$('backup-file').click());$('backup-file').addEventListener('change',async()=>{const file=$('backup-file').files[0];if(!file)return;try{if(file.size>250*1024*1024)throw Error('Choose a backup smaller than 250 MB.');const raw=JSON.parse(await file.text()),restored=J.validateBackup(raw),preparedLogos=await logos.prepareRestore(raw,restored);if(!await confirmAction('Restore this backup?','Replace this browser’s current records with '+restored.rows.length+' entries from the backup? Download a backup of your current records first if you need to keep them.','Restore backup'))return;if(hosted){for(const record of preparedLogos){const oldId=record.id;record.id='asset-'+crypto.randomUUID();for(const item of [...restored.settings.branding.header,...restored.settings.branding.footer])if(item.asset===oldId)item.asset=record.id;}}await logos.restoreRecords(preparedLogos);state=restored;week=state.rows.length?J.weekOf(state.rows[state.rows.length-1].date):J.weekOf(state.settings.startDate);save();render();await logos.refresh();notice('Backup restored.');}catch(e){notice(e.message,true);}finally{$('backup-file').value='';}});
+
+$('export-size').addEventListener('change',()=>{const width=Number($('export-size').value);if(![3840,5760,7680].includes(width))return;state.settings.exportWidth=width;save();renderPoster();});
+$('background-enabled').addEventListener('change',()=>{state.settings.backgroundEnabled=$('background-enabled').checked;save();renderPoster();});$('background-source').addEventListener('change',()=>{state.settings.watermarkSource=$('background-source').value;save();renderPoster();});$('background-opacity').addEventListener('input',()=>{state.settings.backgroundOpacity=Number($('background-opacity').value)/100;renderPoster();});$('background-opacity').addEventListener('change',()=>{save();renderPoster();});
+$('map-basis').addEventListener('change',()=>{state.settings.mapBasis=$('map-basis').value;save();renderPoster();});
+$('glow-target').addEventListener('change',()=>{const value=+$('glow-target').value;if(!Number.isSafeInteger(value)||value<1){notice('Choose a positive whole number for full map brightness.',true);$('glow-target').value=state.settings.glowTarget||100000;return;}state.settings.glowTarget=value;save();renderPoster();});
+$('map-locations-form').addEventListener('submit',e=>{e.preventDefault();const overrides={...(state.settings.locations||{})};for(const row of $('map-location-fields').querySelectorAll('[data-location]')){const name=decodeURIComponent(row.dataset.location),lat=+row.querySelector('[data-coordinate=lat]').value,lon=+row.querySelector('[data-coordinate=lon]').value,hue=window.JaapMap.hexToHue(row.querySelector('[data-coordinate=color]').value);if(!Number.isFinite(lat)||lat<-90||lat>90||!Number.isFinite(lon)||lon<-180||lon>180){$('map-location-error').textContent='Latitude must be between −90 and 90; longitude between −180 and 180.';return;}overrides[name]={lat,lon,hue};}state.settings.locations=overrides;save();renderPoster();$('map-location-error').textContent='';notice('Map locations and colours saved.');});
+
+document.querySelector('[data-focus-logos]').addEventListener('click',()=>requestAnimationFrame(()=>$('branding-panel').scrollIntoView({behavior:'smooth',block:'start'})));logos.bind();render();showView(location.hash.slice(1)||'overview');logos.refresh().catch(e=>notice(e.message,true));if(storageError)notice(storageError,true);if(hosted){document.querySelector('.side-bottom p').textContent='Shared records are saved to Supabase.';document.querySelector('.backup-panel:not(#cloud-controls) h2 + p').textContent='Download an independent copy of the shared records, reviews, settings and logos.';document.querySelector('.local-badge').lastChild.textContent=' CLOUD WORKSPACE';$('saved-state').textContent='Sign in to sync';startCloud();}
+})();

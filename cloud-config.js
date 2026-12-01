@@ -1,0 +1,1 @@
+window.JaapCloudConfig = { hosted: false };
