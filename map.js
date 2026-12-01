@@ -1,10 +1,11 @@
 (function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory(require('./core.js'),require('./world-map.js'));else root.JaapMap=factory(root.Jaap,root.WorldMapData);})(globalThis,function(J,world){
 'use strict';
 const known={
+ india:{lat:22,lon:79,hue:20},gandhinagar:{lat:23.215,lon:72.66,hue:260},amreli:{lat:21.6,lon:71.22,hue:90},
  adelaide:{lat:-34.9285,lon:138.6007,hue:151,label:[1325,797]},shanghai:{lat:31.2304,lon:121.4737,hue:43,label:[1580,394]},guangzhou:{lat:23.1291,lon:113.2644,hue:190,label:[1225,510]},maitland:{lat:-32.7333,lon:151.55,hue:275,label:[1625,632]},sydney:{lat:-33.8688,lon:151.2093,hue:12,label:[1610,824]},
  melbourne:{lat:-37.8136,lon:144.9631,hue:325},perth:{lat:-31.9523,lon:115.8613,hue:210},brisbane:{lat:-27.4698,lon:153.0251,hue:80},canberra:{lat:-35.2809,lon:149.13,hue:235},darwin:{lat:-12.4634,lon:130.8456,hue:50},hobart:{lat:-42.8821,lon:147.3272,hue:170},london:{lat:51.5074,lon:-.1278,hue:320},newyork:{lat:40.7128,lon:-74.006,hue:26},toronto:{lat:43.6532,lon:-79.3832,hue:130},auckland:{lat:-36.8509,lon:174.7645,hue:210},wellington:{lat:-41.2866,lon:174.7756,hue:310},singapore:{lat:1.3521,lon:103.8198,hue:110},hongkong:{lat:22.3193,lon:114.1694,hue:220},dubai:{lat:25.2048,lon:55.2708,hue:20},mumbai:{lat:19.076,lon:72.8777,hue:330},ahmedabad:{lat:23.0225,lon:72.5714,hue:65},bhuj:{lat:23.242,lon:69.6669,hue:180},surat:{lat:21.1702,lon:72.8311,hue:250},delhi:{lat:28.6139,lon:77.209,hue:290},nairobi:{lat:-1.2921,lon:36.8219,hue:85},paris:{lat:48.8566,lon:2.3522,hue:195}
 };
-const key=s=>String(s).toLowerCase().replace(/[^a-z0-9]/g,'');
+const key=s=>String(s).toLowerCase().replace(/[^a-z0-9]/g,'').replace(/^ghandinagar$/,'gandhinagar');
 const generatedHue=s=>{let n=0;for(const c of String(s))n=(n*31+c.charCodeAt(0))>>>0;return n%360;};
 function resolve(name,settings={}){const override=settings.locations?.[name],base=known[key(name)]||{hue:generatedHue(name)};return{...base,...override};}
 function intensity(count,target=100000){return Math.sqrt(Math.max(0,Math.min(1,count/Math.max(1,target))));}
@@ -12,9 +13,14 @@ function project(lon,lat){return{x:95+(lon+180)/360*1730,y:270+(84-lat)/144*600}
 function buildData(state,week){
  const basis=state.settings.mapBasis||'overall',rows=J.rowsForWeek(state,week).slice();
  if(basis==='overall')for(const[w,saved]of Object.entries(state.weeks))if(w<week&&!saved.stale)rows.push(...J.rowsForWeek(state,w));
- const totals=new Map();for(const r of J.included(rows))totals.set(r.location||'Unspecified',(totals.get(r.location||'Unspecified')||0)+r.count);
+ const totals=new Map();
+ let unassigned=0;
+ for(const row of J.included(rows)){
+  if(!row.location){unassigned+=row.count;continue;}
+  totals.set(row.location,(totals.get(row.location)||0)+row.count);
+ }
  const locations=[...totals].map(([name,count])=>({name,count,...resolve(name,state.settings)})).sort((a,b)=>b.count-a.count);
- return{basis,locations:locations.filter(l=>Number.isFinite(l.lat)&&Number.isFinite(l.lon)),unmapped:locations.filter(l=>!Number.isFinite(l.lat)||!Number.isFinite(l.lon)),opening:basis==='overall'?state.settings.openingBalance:0};
+ return{basis,unassigned,locations:locations.filter(l=>Number.isFinite(l.lat)&&Number.isFinite(l.lon)),unmapped:locations.filter(l=>!Number.isFinite(l.lat)||!Number.isFinite(l.lon)),opening:basis==='overall'?state.settings.openingBalance:0};
 }
 function draw(canvas,state,week,watermark){
  const x=canvas.getContext('2d'),s=J.summary(state,week),data=buildData(state,week),anniversary=state.settings.theme==='anniversary',night=state.settings.theme==='night',target=state.settings.glowTarget||100000,final=s.final&&!s.unfinished&&!data.unmapped.length,fmt=n=>new Intl.NumberFormat('en-AU').format(n);
@@ -43,7 +49,7 @@ function draw(canvas,state,week,watermark){
  for(const{l,r}of labels){const t=intensity(l.count,target),color='hsl('+l.hue+',82%,'+(night?46+25*t:36+20*t)+'%)';x.shadowColor=color;x.shadowBlur=(4+16*t)*pixelScale;box(r.x,r.y,r.w,r.h,night?'#142334f0':'#fffaf0f5',9);x.shadowBlur=0;x.strokeStyle=color;x.lineWidth=1.1;x.beginPath();x.roundRect(r.x,r.y,r.w,r.h,9);x.stroke();box(r.x,r.y+12,4,r.h-24,color,2);text(l.name,r.x+16,r.y+27,20,fg,'left','Segoe UI',r.w-30,'500');text(fmt(l.count),r.x+16,r.y+62,32,anniversary?'hsl('+l.hue+',72%,27%)':color,'left','Segoe UI',r.w-30,'600');}
  x.restore();text(data.basis==='overall'?'OVERALL COUNTS BY LOCATION':'THIS WEEK’S COUNTS BY LOCATION',85,946,17,gold,'left','Segoe UI',650,'600');
  const grad=x.createLinearGradient(900,930,1060,930);grad.addColorStop(0,'hsl(151,75%,30%)');grad.addColorStop(1,'hsl(151,85%,73%)');box(900,931,160,9,grad,4);text('Full glow at '+fmt(target),1080,946,17,muted,'left','Segoe UI',220);
- const notes=[];if(!final){notes.push('DRAFT');if(s.pending)notes.push(s.pending+' entries to review');if(s.unfinished)notes.push('Earlier weeks incomplete');const latest=s.rows.length?s.rows.reduce((a,r)=>r.date>a?r.date:a,week):week;notes.push('Received through '+J.dateLabel(latest));}else notes.push('Finalised weekly record');if(data.unmapped.length)notes.push('Unmapped: '+data.unmapped.map(l=>l.name+' '+fmt(l.count)).join(', '));if(data.opening)notes.push('Opening balance '+fmt(data.opening)+' has no location allocation');text(notes.join(' · '),740,986,17,muted,'center','Segoe UI',1100);text(state.settings.footer,740,1037,29,fg,'center','Georgia',1100);text('Made with Natural Earth',85,1055,10,muted,'left','Segoe UI',200);
+ const notes=[];if(!final){notes.push('DRAFT');if(s.pending)notes.push(s.pending+' entries to review');if(s.unfinished)notes.push('Earlier weeks incomplete');const latest=s.rows.length?s.rows.reduce((a,r)=>r.date>a?r.date:a,week):week;notes.push('Received through '+J.dateLabel(latest));}else notes.push('Finalised weekly record');if(data.unmapped.length)notes.push('Unmapped: '+data.unmapped.map(l=>l.name+' '+fmt(l.count)).join(', '));if(data.unassigned)notes.push(fmt(data.unassigned)+' without a location');if(data.opening)notes.push('Opening balance '+fmt(data.opening)+' has no location allocation');text(notes.join(' · '),740,986,17,muted,'center','Segoe UI',1100);text(state.settings.footer,740,1037,29,fg,'center','Georgia',1100);text('Made with Natural Earth',85,1055,10,muted,'left','Segoe UI',200);
  return data;
 }
 function hueToHex(h){const s=.75,l=.55,a=s*Math.min(l,1-l),f=n=>{const k=(n+h/30)%12;return Math.round(255*(l-a*Math.max(-1,Math.min(k-3,9-k,1)))).toString(16).padStart(2,'0');};return'#'+f(0)+f(8)+f(4);}

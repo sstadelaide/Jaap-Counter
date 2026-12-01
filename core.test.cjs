@@ -10,7 +10,75 @@ test('repeated same-day sender submissions require review and remain distinct',(
 test('later city clarification resolves missing location without creating a count',()=>{const r=J.importChat(J.fresh(),msg(26,'9:00','A','580')+'\n'+msg(26,'9:10','A','Shanghai'));assert.equal(r.state.rows.length,1);assert.equal(r.state.rows[0].location,'Shanghai');assert.equal(J.sum(r.state.rows),580);});
 test('city is attached to the submission, not inherited from an earlier day',()=>{const r=J.importChat(J.fresh(),msg(26,'9:00','A','580 - Shanghai')+'\n'+msg(28,'9:10','A','540 - Maitland'));assert.deepEqual(r.state.rows.map(x=>x.location),['Shanghai','Maitland']);});
 test('malas and future daily pledges are never automatically added',()=>{const r=J.importChat(J.fresh(),msg(23,'9:00','A','5 mala')+'\n'+msg(23,'9:10','B','Now every day 5 extra mala'));assert.equal(r.state.rows.length,1);assert.equal(r.state.rows[0].unit,'mala');assert.equal(r.state.rows[0].status,'pending');assert.equal(J.sum(r.state.rows),0);});
-test('multiline family counts require explicit review',()=>{const r=J.importChat(J.fresh(),msg(23,'9:00','A','Jay Swaminarayan\nMine 10\nChild 5\nAdelaide'));assert.equal(r.state.rows[0].count,null);assert.equal(r.state.rows[0].status,'pending');});
+test('a single export message creates separate contributions with equal counts',()=>{
+ const input=msg(23,'9:00','Sender','Jay Swaminarayan 🙏\n660 - Adelaide\nSample Child-660 - Adelaide');
+ const first=J.importChat(J.fresh(),input).state;
+ assert.deepEqual(first.rows.map(r=>[r.person,r.sender,r.count,r.location]),[
+  ['Sender','Sender',660,'Adelaide'],['Sample Child','Sender',660,'Adelaide']
+ ]);
+ assert.equal(J.sum(first.rows),1320);
+ assert.equal(J.importChat(first,input).result.duplicate,2);
+});
+test('relationship labels and explicit or shared locations apply to the right person',()=>{
+ const source=[
+  msg(23,'9:00','Sender','Jay Shree Swaminarayan 3410 Adelaide\nFather - 116\nMother-1270 ( India )'),
+  msg(23,'8:00','Another sender','Jay Swaminarayan\nTest Child 1240\nSample Relative 1357\nAdelaide'),
+  msg(23,'7:00','Third sender','Nairobi 10,798 (mother)')
+ ].join('\n');
+ const state=J.importChat(J.fresh(),source).state;
+ assert.deepEqual(state.rows.map(r=>[r.person,r.count,r.location]),[
+  ['Sender',3410,'Adelaide'],['Father',116,''],['Mother',1270,'India'],
+  ['Test Child',1240,'Adelaide'],['Sample Relative',1357,'Adelaide'],['Mother',10798,'Nairobi']
+ ]);
+ assert.equal(J.sum(state.rows),18191);
+ assert.equal(require('./map.js').buildData(state,'2026-11-23').unassigned,116);
+ assert.doesNotThrow(()=>J.finalise(state,'2026-11-23'));
+});
+test('reviewed family alias and location are reused only for its submitter',()=>{
+ const existing=J.importChat(J.fresh(),msg(23,'9:00','A','Test Relative 540 - Adelaide')).state;
+ existing.rows[0].person='Test Relative Full Name';
+ J.rememberFamily(existing.settings,existing.rows[0]);
+ const restored=J.validateBackup(existing);
+ const input=[msg(24,'9:00','A','Test Relative 200'),msg(24,'9:01','B','Test Relative 300'),msg(25,'9:00','A','Test Relative 500 - Perth')].join('\n');
+ const next=J.importChat(restored,input).state;
+ assert.deepEqual(next.rows.slice(1).map(r=>[r.person,r.location]),[['Test Relative Full Name','Adelaide'],['Test Relative',''],['Test Relative Full Name','Perth']]);
+});
+test('family entries group by participant, preserving separate same-day contributions',()=>{
+ const input=[
+  msg(23,'9:00','A','108 Adelaide\nFather 108 Adelaide'),
+  msg(23,'9:01','A','Father 250 Adelaide'),
+  msg(23,'9:02','B','Father 250 Adelaide')
+ ].join('\n');
+ const {state}=J.importChat(J.fresh(),input);
+ assert.deepEqual(state.rows.map(r=>r.status),['included','pending','pending','included']);
+ assert.equal(J.sum(state.rows),358);
+});
+test('reimporting an existing reviewed multi-count message preserves the legacy record',()=>{
+ const input=msg(23,'9:00','A','108 Adelaide\nFather 108 Adelaide');
+ const base=J.extractRow(J.parseChat(input).messages[0]);
+ const state=J.fresh();
+ state.rows=[{...base,status:'included',count:216,reviewed:true}];
+ J.finalise(state,'2026-11-23');
+ const updated=J.importChat(state,input).state;
+ assert.deepEqual(updated.rows,state.rows);
+ assert.equal(updated.weeks['2026-11-23'].stale,false);
+});
+test('reset clears test totals and sets the go-live date while preserving settings',()=>{
+ const state=J.importChat(J.fresh(),sample).state;
+ state.settings.openingBalance=1234;
+ J.finalise(state,'2026-11-23');
+ const reset=J.resetCounts(state,'2026-11-26');
+ assert.equal(reset.settings.openingBalance,0);
+ assert.equal(reset.settings.startDate,'2026-11-26');
+ assert.equal(reset.settings.goal,5000000);
+ assert.deepEqual(reset.settings.branding,state.settings.branding);
+ assert.deepEqual(reset.weeks,{});
+ assert.equal(reset.imports.length,0);
+ assert.equal(J.summary(reset,'2026-11-23').overall,0);
+ assert.equal(J.importChat(reset,sample).state.rows.length,0);
+ assert.equal(state.rows.length,3);
+});
+
 test('media and system notices are ignored',()=>{const input=msg(23,'9:00','A','<Media omitted>')+'\n11/23/26, 9:01 PM - Someone changed the group name';assert.equal(J.importChat(J.fresh(),input).state.rows.length,0);});
 test('iPhone day-first exports and Unicode timestamp spaces parse',()=>{const p=J.parseChat('[23/11/26, 21:30:00] A: 1,080 - Adelaide\n[24/11/26, 9:30\u202fPM] B: 324 - Sydney');assert.equal(p.format,'dmy');assert.equal(p.messages[0].date,'2026-11-23');assert.equal(p.messages[1].sender,'B');});
 test('ambiguous dates require explicit selection; invalid dates are rejected',()=>{assert.throws(()=>J.parseChat('1/2/26, 9:00 PM - A: 100'),/date format/);assert.equal(J.parseChat('1/2/26, 9:00 PM - A: 100','dmy').messages[0].date,'2026-02-01');assert.throws(()=>J.parseChat('11/31/26, 9:00 PM - A: 100'),/Invalid date/);});

@@ -20,10 +20,201 @@ function parseChat(input,format='auto'){
  return{messages,format:inferred,blocks:headers.length};
 }
 function extractRow(m){const body=canonical(m.body);if(!body||/<media omitted>|this message was deleted|image omitted|video omitted|audio omitted|sticker omitted/i.test(body))return null;if(/\b(?:every day|each day|daily target|pledge|will do|will chant|extra mala|from tomorrow)\b/i.test(body))return null;const nums=[...body.matchAll(/(?<![\d/])\d+(?:,\d{3})*(?![\d/])/g)];if(!nums.length)return null;const warnings=[],unit=/\bmala[s]?\b|માળા|માલા/i.test(body)?'mala':'count';if(unit==='mala')warnings.push('Reported in malas. Confirm conversion before including.');if(nums.length>1)warnings.push('Several numbers or dates. Enter the confirmed count manually.');if(/\byesterday|\btomorrow|\btill today|\btotal so far|\blast week|\bfrom onward|\bbhai\b|\bcorrection|\bcorrected|\breplace\b|\bupdated\b/i.test(body))warnings.push('Check the reporting day, person, or correction.');const location=locationOf(body);if(!location)warnings.push('Location is missing.');const count=nums.length===1?Number(nums[0][0].replace(/,/g,'')):null;if(count!==null&&(!Number.isSafeInteger(count)||count<=0))warnings.push('Enter a positive whole-number count.');return{...m,person:m.sender,location,count,unit,status:warnings.length?'pending':'included',warnings,reviewed:false,note:''};}
-function importChat(state,input,fileName){const parsed=parseChat(input,state.settings.dateFormat),map=new Map(state.rows.map(r=>[r.id,JSON.parse(JSON.stringify(r))]));let added=0,updated=0,duplicate=0,beforeStart=0,ignored=0;const eligible=parsed.messages.filter(m=>{if(m.date<state.settings.startDate){beforeStart++;return false;}return true;});for(const m of eligible){const row=extractRow(m);if(!row){ignored++;if(map.has(m.id)){const old=map.get(m.id);if(old.fingerprint!==m.fingerprint){map.set(m.id,{...old,...m,status:'pending',reviewed:false,warnings:['Previously imported count was deleted or changed. Exclude it or enter a verified count.']});updated++;}}continue;}if(!map.has(row.id)){map.set(row.id,row);added++;}else if(map.get(row.id).fingerprint===row.fingerprint)duplicate++;else{map.set(row.id,{...row,status:'pending',warnings:[...row.warnings,'Message changed since the last import.'],reviewed:false});updated++;}}
- for(let i=0;i<eligible.length;i++){const m=eligible[i],loc=locationOf(m.body);if(!loc||/\d/.test(m.body)||canonical(m.body).length>60)continue;const prev=eligible.slice(0,i).reverse().find(p=>p.sender===m.sender&&p.date===m.date&&map.has(p.id)),row=prev&&map.get(prev.id);if(row&&!row.location&&!row.reviewed){row.location=loc;row.warnings=row.warnings.filter(w=>w!=='Location is missing.');row.status=row.warnings.length?'pending':'included';row.note='Location supplied in a later message on the same day.';}}
- const rows=[...map.values()].sort((a,b)=>a.date.localeCompare(b.date)||a.line-b.line),groups=new Map();for(const r of rows){const key=r.date+'|'+canonical(r.sender).toLowerCase();if(!groups.has(key))groups.set(key,[]);groups.get(key).push(r);}for(const group of groups.values())if(group.length>1)for(const r of group){if(!r.warnings.includes('Several submissions from this sender on the same day.'))r.warnings.push('Several submissions from this sender on the same day.');if(!r.reviewed)r.status='pending';}
- const result={added,updated,duplicate,beforeStart,ignored,format:parsed.format,name:fileName||'Chat export',at:new Date().toISOString()},next={...state,rows,weeks:JSON.parse(JSON.stringify(state.weeks)),imports:[...state.imports,result].slice(-30)};invalidateWeeks(next);return{state:next,result};}
+const personKey = name => canonical(name).toLowerCase();
+const familyKey = (sender, alias) => JSON.stringify([personKey(sender), personKey(alias)]);
+const places = [
+ ['Adelaide', /\b(?:adelaide|adelside|adel|adl)\b/i],
+ ['Gandhinagar', /\b(?:gandhinagar|ghandinagar)\b/i],
+ ...['Shanghai','Guangzhou','Maitland','Sydney','Nairobi','Amreli','India','Perth',
+     'Melbourne','Brisbane','Ahmedabad','Bhuj','Baladia','Singapore','Kenya',
+     'London','Auckland','Wellington','Toronto','Dubai'].map(name => [name, new RegExp('\\b'+name+'\\b','i')])
+];
+function placeMatch(value, settings) {
+ for (const [name,re] of places) {
+  const match = re.exec(value);
+  if (match) return {name, match};
+ }
+ for (const name of Object.keys(settings.locations || {})) {
+  const index = value.toLowerCase().indexOf(name.toLowerCase());
+  if (index >= 0 && !/[\p{L}\p{N}]/u.test(value[index-1] || '') &&
+      !/[\p{L}\p{N}]/u.test(value[index+name.length] || '')) return {name, match:{index,0:value.slice(index,index+name.length)}};
+ }
+ return null;
+}
+const trimField = value => value.replace(/^[\s,.:;|()\-–—]+|[\s,.:;|()\-–—]+$/g, '');
+const withoutGreeting = value => value.replace(/^(?:(?:jay|jai|jayshree)\s+(?:(?:shree|shri|three)\s+)?swaminarayan|swaminarayan)[\s,.!🙏\uFE0F]*/i, '').trim();
+const countPattern = /(?<![\d/.+])(?:\d{1,3}(?:,\d{3})+|\d+)(?![\d/.])/g;
+const negativeOrDecimal = /^-\d|\(-\d|\d\.\d|\d,\d{1,2}(?!\d)/;
+function familyParts(line, settings, sender) {
+ if (negativeOrDecimal.test(line)) return null;
+ const numbers = [...line.matchAll(countPattern)];
+ if (numbers.length !== 1) return null;
+ const number = numbers[0];
+ const count = Number(number[0].replace(/,/g,''));
+ if (!Number.isSafeInteger(count) || count < 1) return null;
+ let before = trimField(line.slice(0, number.index));
+ let after = trimField(line.slice(number.index + number[0].length));
+ const flags = /<|>|\b(?:total|target|grand|extra|as of|through|between|until|after|till|yesterday|today|tomorrow|week|from onward|correction|corrected|replace|updated|message)\b/i;
+ if (flags.test(before) || flags.test(after)) return null;
+ const unit = /\bmalas?\b|માળા|માલા/i.test(line) ? 'mala' : 'count';
+ after = trimField(after.replace(/\b(?:malas?|jaap|chants?|repetitions?)\b|માળા|માલા/gi, ''));
+ const placeBefore = placeMatch(before, settings);
+ const placeAfter = placeMatch(after, settings);
+ if (placeBefore && placeAfter && placeBefore.name !== placeAfter.name) return null;
+ const place = placeBefore || placeAfter;
+ if (placeBefore) before = trimField(before.replace(placeBefore.match[0], ''));
+ if (placeAfter) after = trimField(after.replace(placeAfter.match[0], ''));
+ if (place?.name === 'Baladia') after = trimField(after.replace(/\bBharat\b/i, ''));
+ let location = place?.name || '';
+ const rawBefore = line.slice(0, number.index);
+ const rawAfter = line.slice(number.index + number[0].length);
+ if (!place && before && after && /^\s*[-–—]/.test(rawAfter) && /^[\p{L}][\p{L}\p{M}'’ .-]{0,49}$/u.test(after)) {
+  location = after;
+  after = '';
+ }
+ if (before && after) return null;
+ if (!place && !location && before && rawBefore.trimEnd().endsWith(':')) return null;
+ // An unknown dash-delimited suffix is normally a place. Preserve the existing place parser.
+ const relationship = /^(?:mother|father|mum|mom|dad|son|daughter|child|wife|husband|grandmother|grandfather)$/i;
+ if (after && !place && !/\(/.test(rawAfter) &&
+     !relationship.test(after) && !settings.family?.[familyKey(sender,after)]) return null;
+ const label = trimField((before || after).replace(/^(?:on behalf of|for|my)\s+/i, ''));
+ if (label && !/^[\p{L}][\p{L}\p{M}'’ .-]{0,49}$/u.test(label)) return null;
+ if (after && /\b(?:bhai|please|thanks|good|done)\b/i.test(label)) return null;
+ return {count, unit, label, location};
+}
+function extractRows(message, settings) {
+ const base = extractRow(message);
+ if (!base) return [];
+ const lines = message.body.split('\n').map(line => withoutGreeting(canonical(line))).filter(Boolean);
+ let sharedLocation = '';
+ if (lines.some(line => /^\d{1,2}[\/.-]\d{1,2}(?:[\/.-]\d{2,4})?$/.test(line))) {
+  base.status = 'pending';
+  base.warnings.push('A date was written in this message. Confirm the reporting day.');
+  return [base];
+ }
+ const last = lines.at(-1);
+ if (lines.length > 1 && last && !/\d/.test(last)) {
+  const place = placeMatch(last, settings);
+  if (place && place.match[0].toLowerCase() === last.toLowerCase()) {
+   sharedLocation = place.name;
+   lines.pop();
+  }
+ }
+ if (lines.some(line => negativeOrDecimal.test(line))) {
+  base.count = null;
+  base.status = 'pending';
+  base.warnings.push('Confirm the positive whole-number count.');
+  return [base];
+ }
+ const parts = lines.map(line => familyParts(line,settings,message.sender));
+ if (!parts.length || parts.some(part => !part)) return [base];
+ const hasNames = parts.some(part => part.label);
+ if (parts.length > 1 && !hasNames && parts.filter(part => !part.label).length > 1) return [base];
+ if (parts.length === 1 && !hasNames && !parts[0].location) return [base];
+ const occurrences = new Map();
+ return parts.map(part => {
+  const alias = /^(?:me|mine|myself|self)$/i.test(part.label) ? '' : part.label;
+  const profile = alias ? settings.family?.[familyKey(message.sender,alias)] : null;
+  const label = alias ? alias[0].toUpperCase() + alias.slice(1) : '';
+  const person = profile?.person || label || message.sender;
+  const location = part.location || sharedLocation || profile?.location || '';
+  const aliasKey = personKey(alias);
+  const ordinal = occurrences.get(aliasKey) || 0;
+  occurrences.set(aliasKey, ordinal + 1);
+  const id = !alias && !ordinal ? message.id : message.id+'|family|'+aliasKey+'|'+ordinal;
+  const warnings = [];
+  if (part.unit === 'mala') warnings.push('Reported in malas. Confirm conversion before including.');
+  if (base.warnings.includes('Check the reporting day, person, or correction.')) warnings.push('Check the reporting day, person, or correction.');
+  const needsCountReview = !!warnings.length || (!location && !hasNames);
+  if (!location) warnings.push('Location is missing.');
+  return {...message,id,sourceId:message.id,alias,person,location,count:part.count,
+   unit:part.unit,status:needsCountReview?'pending':'included',warnings,reviewed:false,note:''};
+ });
+}
+function rememberFamily(settings, row) {
+ if (!row.alias || !row.person || !row.location || row.status!=='included') return;
+ settings.family = {...settings.family,[familyKey(row.sender,row.alias)]:{person:row.person,location:row.location}};
+}
+function importChat(state,input,fileName) {
+ const parsed=parseChat(input,state.settings.dateFormat);
+ const map=new Map(state.rows.map(r=>[r.id,JSON.parse(JSON.stringify(r))]));
+ const byMessage = new Map();
+ for (const row of map.values()) {
+  const id = row.sourceId || row.id;
+  if (!byMessage.has(id)) byMessage.set(id,[]);
+  byMessage.get(id).push(row);
+ }
+ let added=0,updated=0,duplicate=0,beforeStart=0,ignored=0;
+ const latest = new Map();
+ for (const message of parsed.messages) {
+  if (message.date < state.settings.startDate) { beforeStart++; continue; }
+  const previous = byMessage.get(message.id) || [];
+  const rows = extractRows(message,state.settings);
+  const senderDay = JSON.stringify([message.date,personKey(message.sender)]);
+  if (previous.length && previous.every(r => r.fingerprint === message.fingerprint)) {
+   duplicate += previous.length;
+   latest.set(senderDay,previous);
+   continue;
+  }
+  if (!rows.length) {
+   ignored++;
+   const body = withoutGreeting(canonical(message.body));
+   const place = placeMatch(body,state.settings);
+   const prior = latest.get(senderDay);
+   const row = prior?.length === 1 ? prior[0] : null;
+   if (place && place.match[0].toLowerCase()===body.toLowerCase() && row && !row.location && !row.reviewed) {
+    row.location=place.name;
+    row.warnings=row.warnings.filter(w=>w!=='Location is missing.');
+    row.status=row.warnings.length?'pending':'included';
+    row.note='Location supplied in a later message on the same day.';
+   }
+  }
+  const changed = previous.length > 0;
+  const nextIds = new Set(rows.map(r=>r.id));
+  for (const row of previous) {
+   if (nextIds.has(row.id)) continue;
+   map.set(row.id,{...row,body:message.body,fingerprint:message.fingerprint,status:'pending',reviewed:false,
+    warnings:['Previously imported count was deleted or changed. Exclude it or enter a verified count.']});
+   updated++;
+  }
+  for (const row of rows) {
+   if (changed) {
+    row.status='pending';
+    row.warnings.push('Message changed since the last import.');
+   }
+   if (map.has(row.id)) updated++;
+   else added++;
+   map.set(row.id,row);
+  }
+  if (rows.length) latest.set(senderDay,rows);
+  else if (changed) latest.delete(senderDay);
+ }
+ const rows=[...map.values()].sort((a,b)=>a.date.localeCompare(b.date)||a.line-b.line);
+ const groups=new Map();
+ const warning='Several submissions for this participant on the same day.';
+ for (const row of rows) {
+  if (row.status==='excluded') continue;
+  const key=JSON.stringify([row.date,personKey(row.sender),personKey(row.person)]);
+  if (!groups.has(key)) groups.set(key,[]);
+  groups.get(key).push(row);
+ }
+ for (const group of groups.values()) {
+  if (group.length<2) continue;
+  for (const row of group) {
+   if (!row.warnings.includes(warning)) row.warnings.push(warning);
+   if (!row.reviewed) row.status='pending';
+  }
+ }
+ const result={added,updated,duplicate,beforeStart,ignored,format:parsed.format,name:fileName||'Chat export',at:new Date().toISOString()};
+ const next={...state,rows,weeks:JSON.parse(JSON.stringify(state.weeks)),imports:[...state.imports,result].slice(-30)};
+ invalidateWeeks(next);
+ return {state:next,result};
+}
+function resetCounts(state, startDate) {
+ if (!validDate(startDate)) throw Error('Choose a valid go-live date.');
+ return {...state,settings:{...state.settings,startDate,openingBalance:0},rows:[],weeks:{},imports:[]};
+}
 const included=rows=>rows.filter(r=>r.status==='included'&&r.unit==='count'&&Number.isSafeInteger(r.count)&&r.count>0);
 const rowsForWeek=(s,w)=>s.rows.filter(r=>r.date>=s.settings.startDate&&weekOf(r.date)===w);
 const sum=rows=>included(rows).reduce((a,r)=>a+r.count,0);
@@ -50,7 +241,11 @@ function layoutLogos(items,area,gap=16,align='center'){
 }
 
 function fresh(){return{version:1,settings:{startDate:START,dateFormat:'auto',openingBalance:0,title:'Samuh Mantra Jaap',subtitle:'Celebrating 20 Years of Adelaide Satsang',occasion:'Swaminarayan Mahamantra Shibir',footer:'Jay Swaminarayan',theme:'anniversary',designVersion:1,backgroundEnabled:true,backgroundOpacity:.18,watermarkSource:'pattern',mapBasis:'overall',glowTarget:100000,locations:{},goal:5000000,exportWidth:7680,branding:defaultBranding()},rows:[],weeks:{},imports:[]};}
-function validateBackup(d){if(d?.settings?.theme!==undefined&&!['anniversary','night','saffron'].includes(d.settings.theme))throw Error('Unknown poster theme.');if(d?.settings?.backgroundEnabled!==undefined&&typeof d.settings.backgroundEnabled!=='boolean')throw Error('Invalid background visibility.');if(d?.settings?.backgroundOpacity!==undefined&&(!Number.isFinite(d.settings.backgroundOpacity)||d.settings.backgroundOpacity<0||d.settings.backgroundOpacity>.4))throw Error('Invalid background strength.');if(d?.settings?.watermarkSource!==undefined&&!['pattern','mahamantra'].includes(d.settings.watermarkSource))throw Error('Invalid map watermark artwork.');if(d?.settings?.exportWidth!==undefined&&![3840,5760,7680].includes(d.settings.exportWidth))throw Error('Invalid poster export resolution.');if(d?.settings?.branding!==undefined)validateBranding(d.settings.branding);if(!d||d.version!==1||!Array.isArray(d.rows)||!d.settings||!validDate(d.settings.startDate)||!['auto','mdy','dmy'].includes(d.settings.dateFormat)||!Number.isSafeInteger(d.settings.openingBalance)||d.settings.openingBalance<0||!d.weeks||typeof d.weeks!=='object'||Array.isArray(d.weeks)||!Array.isArray(d.imports))throw Error('This is not a valid Samuh Jaap backup.');const ids=new Set();for(const r of d.rows){if(!r||typeof r.id!=='string'||ids.has(r.id)||!validDate(r.date)||typeof r.sender!=='string'||typeof r.person!=='string'||typeof r.location!=='string'||typeof r.body!=='string'||typeof r.fingerprint!=='string'||!Array.isArray(r.warnings)||!r.warnings.every(w=>typeof w==='string')||!['pending','included','excluded'].includes(r.status)||!['count','mala'].includes(r.unit)||(r.count!==null&&(!Number.isSafeInteger(r.count)||r.count<0))||(r.status==='included'&&(r.unit!=='count'||!r.count)))throw Error('The backup contains an invalid count record.');ids.add(r.id);}for(const[k,w]of Object.entries(d.weeks))if(!validDate(k)||weekOf(k)!==k||!w||!Number.isSafeInteger(w.total)||w.total<0||typeof w.signature!=='string')throw Error('The backup contains an invalid weekly record.');if(d.settings.goal!==undefined&&(!Number.isSafeInteger(d.settings.goal)||d.settings.goal<1))throw Error('Invalid shared Jaap target.');if(d.settings.glowTarget!==undefined&&(!Number.isSafeInteger(d.settings.glowTarget)||d.settings.glowTarget<1))throw Error('Invalid map brightness target.');if(d.settings.mapBasis!==undefined&&!['weekly','overall'].includes(d.settings.mapBasis))throw Error('Invalid map count basis.');if(d.settings.locations!==undefined){if(!d.settings.locations||typeof d.settings.locations!=='object'||Array.isArray(d.settings.locations))throw Error('Invalid map locations.');for(const v of Object.values(d.settings.locations))if(!v||!Number.isFinite(v.lat)||v.lat<-90||v.lat>90||!Number.isFinite(v.lon)||v.lon<-180||v.lon>180||!Number.isFinite(v.hue)||v.hue<0||v.hue>=360)throw Error('Invalid map coordinates or colour.');}const recordState={...d};delete recordState.logoAssets;const out=JSON.parse(JSON.stringify(recordState));out.settings={...fresh().settings,...out.settings};if(d.settings.designVersion===undefined){out.settings.theme='anniversary';out.settings.designVersion=1;}invalidateWeeks(out);return out;}
-function csv(rows){const q=v=>{let s=String(v??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"';};return'\ufeff'+[['Date','Member','Location','Count','Unit','Status','Notes','Original message'],...rows.map(r=>[r.date,r.person,r.location,r.count,r.unit,r.status,r.note,r.body])].map(r=>r.map(q).join(',')).join('\r\n');}
-return{defaultBranding,validateBranding,layoutLogos,START,clean,canonical,validDate,shift,weekOf,dateLabel,parseChat,importChat,extractRow,included,sum,rowsForWeek,finalise,summary,invalidateWeeks,fresh,validateBackup,csv};
+function validateBackup(d){if(d?.settings?.theme!==undefined&&!['anniversary','night','saffron'].includes(d.settings.theme))throw Error('Unknown poster theme.');if(d?.settings?.backgroundEnabled!==undefined&&typeof d.settings.backgroundEnabled!=='boolean')throw Error('Invalid background visibility.');if(d?.settings?.backgroundOpacity!==undefined&&(!Number.isFinite(d.settings.backgroundOpacity)||d.settings.backgroundOpacity<0||d.settings.backgroundOpacity>.4))throw Error('Invalid background strength.');if(d?.settings?.watermarkSource!==undefined&&!['pattern','mahamantra'].includes(d.settings.watermarkSource))throw Error('Invalid map watermark artwork.');if(d?.settings?.exportWidth!==undefined&&![3840,5760,7680].includes(d.settings.exportWidth))throw Error('Invalid poster export resolution.');if(d?.settings?.branding!==undefined)validateBranding(d.settings.branding);if(!d||d.version!==1||!Array.isArray(d.rows)||!d.settings||!validDate(d.settings.startDate)||!['auto','mdy','dmy'].includes(d.settings.dateFormat)||!Number.isSafeInteger(d.settings.openingBalance)||d.settings.openingBalance<0||!d.weeks||typeof d.weeks!=='object'||Array.isArray(d.weeks)||!Array.isArray(d.imports))throw Error('This is not a valid Samuh Jaap backup.');if(d.settings.family!==undefined){
+ const family=d.settings.family;
+ if(!family||typeof family!=='object'||Array.isArray(family)||Object.values(family).some(entry=>!entry||typeof entry.person!=='string'||!entry.person||typeof entry.location!=='string'||!entry.location))throw Error('Invalid saved family details.');
+}
+const ids=new Set();for(const r of d.rows){if(!r||typeof r.id!=='string'||ids.has(r.id)||(r.sourceId!==undefined&&typeof r.sourceId!=='string')||(r.alias!==undefined&&typeof r.alias!=='string')||!validDate(r.date)||typeof r.sender!=='string'||typeof r.person!=='string'||typeof r.location!=='string'||typeof r.body!=='string'||typeof r.fingerprint!=='string'||!Array.isArray(r.warnings)||!r.warnings.every(w=>typeof w==='string')||!['pending','included','excluded'].includes(r.status)||!['count','mala'].includes(r.unit)||(r.count!==null&&(!Number.isSafeInteger(r.count)||r.count<0))||(r.status==='included'&&(r.unit!=='count'||!r.count)))throw Error('The backup contains an invalid count record.');ids.add(r.id);}for(const[k,w]of Object.entries(d.weeks))if(!validDate(k)||weekOf(k)!==k||!w||!Number.isSafeInteger(w.total)||w.total<0||typeof w.signature!=='string')throw Error('The backup contains an invalid weekly record.');if(d.settings.goal!==undefined&&(!Number.isSafeInteger(d.settings.goal)||d.settings.goal<1))throw Error('Invalid shared Jaap target.');if(d.settings.glowTarget!==undefined&&(!Number.isSafeInteger(d.settings.glowTarget)||d.settings.glowTarget<1))throw Error('Invalid map brightness target.');if(d.settings.mapBasis!==undefined&&!['weekly','overall'].includes(d.settings.mapBasis))throw Error('Invalid map count basis.');if(d.settings.locations!==undefined){if(!d.settings.locations||typeof d.settings.locations!=='object'||Array.isArray(d.settings.locations))throw Error('Invalid map locations.');for(const v of Object.values(d.settings.locations))if(!v||!Number.isFinite(v.lat)||v.lat<-90||v.lat>90||!Number.isFinite(v.lon)||v.lon<-180||v.lon>180||!Number.isFinite(v.hue)||v.hue<0||v.hue>=360)throw Error('Invalid map coordinates or colour.');}const recordState={...d};delete recordState.logoAssets;const out=JSON.parse(JSON.stringify(recordState));out.settings={...fresh().settings,...out.settings};if(d.settings.designVersion===undefined){out.settings.theme='anniversary';out.settings.designVersion=1;}invalidateWeeks(out);return out;}
+function csv(rows){const q=v=>{let s=String(v??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"';};return'\ufeff'+[['Date','Member','Submitted by','Location','Count','Unit','Status','Notes','Original message'],...rows.map(r=>[r.date,r.person,r.sender,r.location,r.count,r.unit,r.status,r.note,r.body])].map(r=>r.map(q).join(',')).join('\r\n');}
+return{defaultBranding,validateBranding,layoutLogos,START,clean,canonical,validDate,shift,weekOf,dateLabel,parseChat,importChat,extractRow,rememberFamily,resetCounts,included,sum,rowsForWeek,finalise,summary,invalidateWeeks,fresh,validateBackup,csv};
 });
