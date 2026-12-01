@@ -110,3 +110,82 @@ test('older records gain 8K export without changing counts and invalid export si
 
 test('anniversary theme migrates older settings once without changing records or logo arrangements',()=>{const s=J.importChat(J.fresh(),sample).state;s.settings.theme='night';delete s.settings.designVersion;const restored=J.validateBackup(s);assert.equal(restored.settings.theme,'anniversary');assert.equal(J.sum(restored.rows),2498);assert.deepEqual(restored.settings.branding,s.settings.branding);restored.settings.theme='night';assert.equal(J.validateBackup(restored).settings.theme,'night');});
 test('watermark settings reject invalid opacity and artwork sources',()=>{const s=J.fresh();s.settings.backgroundOpacity=.8;assert.throws(()=>J.validateBackup(s),/background strength/);s.settings.backgroundOpacity=.18;s.settings.watermarkSource='remote';assert.throws(()=>J.validateBackup(s),/watermark artwork/);});
+
+test('exporter name attributes their own and family submissions on import',()=>{
+ const input=msg(23,'8:10','You','210 Adelaide\nExample Child 300 Adelaide');
+ const {state}=J.importChat(J.fresh(),input,'group-export.txt',{group:'ladies',exporter:'Sample Exporter'});
+ assert.deepEqual(state.rows.map(row=>[row.person,row.sender,row.group,row.status]),[
+  ['Sample Exporter','Sample Exporter','ladies','included'],
+  ['Example Child','Sample Exporter','ladies','included']
+ ]);
+ assert.equal(J.summary(state,'2026-11-23').weekly,510);
+ assert.equal(J.importChat(state,input,'group-export.txt',{group:'ladies',exporter:'Sample Exporter'}).result.duplicate,2);
+});
+test('unknown exporters remain for review and can be named on reimport or from a review',()=>{
+ const input=msg(23,'8:10','you','215 Adelaide');
+ const options={group:'ladies'};
+ const initial=J.importChat(J.fresh(),input,'group-export.txt',options).state;
+ assert.equal(initial.rows[0].status,'pending');
+ assert.equal(J.sum(initial.rows),0);
+ const named=J.importChat(initial,input,'same.txt',{...options,exporter:'Sample Exporter'}).state;
+ assert.equal(named.rows.length,1);
+ assert.equal(named.rows[0].id,initial.rows[0].id);
+ assert.equal(named.rows[0].person,'Sample Exporter');
+ assert.equal(J.sum(named.rows),215);
+ const counted=J.importChat(named,input,'same.txt',options).state;
+ assert.equal(counted.rows.length,1);
+ assert.equal(J.sum(counted.rows),215);
+ J.nameReviewedExporter(initial,initial.rows[0],'Reviewed Exporter');
+ assert.equal(initial.rows[0].sender,'Reviewed Exporter');
+ assert.equal(initial.rows[0].person,'Reviewed Exporter');
+ assert.equal(J.sum(initial.rows),215);
+ const later=J.importChat(initial,msg(23,'8:10','Reviewed Exporter','215 Adelaide'),'another.txt',options).state;
+ assert.equal(later.rows.length,1);
+ assert.equal(J.sum(later.rows),215);
+});
+test('a previously imported You submission can be attributed without adding a second count',()=>{
+ const input=msg(23,'8:10','You','215 Adelaide');
+ const old=J.fresh();
+ old.rows=[J.extractRow(J.parseChat(input).messages[0])];
+ old.rows[0].person='Previously Confirmed Name';
+ old.rows[0].reviewed=true;
+ const state=J.importChat(old,input,'original.txt',{group:'original',exporter:'Sample Exporter'}).state;
+ assert.equal(state.rows.length,1);
+ assert.equal(state.rows[0].sender,'Sample Exporter');
+ assert.equal(state.rows[0].person,'Previously Confirmed Name');
+ assert.equal(J.sum(state.rows),215);
+});
+test('two group exports can contain identical timestamps and names without colliding',()=>{
+ const input=msg(23,'8:10','Example Participant','225 Adelaide');
+ const state=J.importChat(J.importChat(J.fresh(),input).state,input,'second.txt',{group:'ladies'}).state;
+ assert.equal(state.rows.length,2);
+ assert.equal(J.sum(state.rows),450);
+ assert.deepEqual(state.rows.map(row=>row.group),['original','ladies']);
+ assert(J.csv(state.rows).includes('Ladies group'));
+ assert.equal(J.importChat(state,input,'second.txt',{group:'ladies'}).result.duplicate,1);
+});
+test('overlapping unnamed exports preserve separate messages until attribution is known',()=>{
+ const first=msg(23,'8:10','You','208 Adelaide');
+ const second=msg(23,'8:10','You','301 Adelaide');
+ const options={group:'original'};
+ const state=J.importChat(J.importChat(J.fresh(),first).state,second,'overlap.txt',options).state;
+ assert.equal(state.rows.length,2);
+ assert(state.rows.every(row=>row.status==='pending'));
+ const named=J.importChat(state,first,'first.txt',{...options,exporter:'Example One'}).state;
+ assert.deepEqual(named.rows.map(row=>[row.person,row.count,row.status]),[
+  ['Example One',208,'included'],['You',301,'pending']
+ ]);
+ const corrected=J.importChat(named,msg(23,'8:10','You','208 Adelaide (correction)'),'changed.txt',{...options,exporter:'Example One'}).state;
+ assert.equal(corrected.rows.length,2);
+ assert.equal(corrected.rows[0].status,'pending');
+});
+test('binding a provisional You copy to an already recorded name avoids a duplicate',()=>{
+ const sender=msg(23,'8:10','Example Exporter','765 Adelaide');
+ const own=msg(23,'8:10','You','765 Adelaide');
+ const named=J.importChat(J.fresh(),sender).state;
+ const provisional=J.importChat(named,own).state;
+ assert.equal(provisional.rows.length,2);
+ const confirmed=J.importChat(provisional,own,'named.txt',{exporter:'Example Exporter'}).state;
+ assert.equal(confirmed.rows.length,1);
+ assert.equal(J.sum(confirmed.rows),765);
+});

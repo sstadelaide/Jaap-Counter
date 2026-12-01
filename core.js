@@ -21,7 +21,51 @@ function parseChat(input,format='auto'){
 }
 function extractRow(m){const body=canonical(m.body);if(!body||/<media omitted>|this message was deleted|image omitted|video omitted|audio omitted|sticker omitted/i.test(body))return null;if(/\b(?:every day|each day|daily target|pledge|will do|will chant|extra mala|from tomorrow)\b/i.test(body))return null;const nums=[...body.matchAll(/(?<![\d/])\d+(?:,\d{3})*(?![\d/])/g)];if(!nums.length)return null;const warnings=[],unit=/\bmala[s]?\b|માળા|માલા/i.test(body)?'mala':'count';if(unit==='mala')warnings.push('Reported in malas. Confirm conversion before including.');if(nums.length>1)warnings.push('Several numbers or dates. Enter the confirmed count manually.');if(/\byesterday|\btomorrow|\btill today|\btotal so far|\blast week|\bfrom onward|\bbhai\b|\bcorrection|\bcorrected|\breplace\b|\bupdated\b/i.test(body))warnings.push('Check the reporting day, person, or correction.');const location=locationOf(body);if(!location)warnings.push('Location is missing.');const count=nums.length===1?Number(nums[0][0].replace(/,/g,'')):null;if(count!==null&&(!Number.isSafeInteger(count)||count<=0))warnings.push('Enter a positive whole-number count.');return{...m,person:m.sender,location,count,unit,status:warnings.length?'pending':'included',warnings,reviewed:false,note:''};}
 const personKey = name => canonical(name).toLowerCase();
-const familyKey = (sender, alias) => JSON.stringify([personKey(sender), personKey(alias)]);
+const groupLabels = {original:'Original group',ladies:'Ladies group'};
+const groupLabel = group => groupLabels[group === 'ladies' ? 'ladies' : 'original'];
+const isExporterPlaceholder = name => personKey(name)==='you';
+const exporterWarning = 'Enter the name of the person who exported this chat.';
+const validExporterName = name => !!canonical(name) && canonical(name).length <= 120 && !isExporterPlaceholder(name);
+function familyKey(sender,alias,group) {
+ const parts = [personKey(sender),personKey(alias)];
+ return JSON.stringify(group === 'ladies' ? [group,...parts] : parts);
+}
+function attributeExporter(row, exporter, sourceId, selfSourceId) {
+ if (isExporterPlaceholder(row.person)) row.person=exporter;
+ row.sender=exporter;
+ row.sourceId=sourceId;
+ row.selfSourceId=selfSourceId;
+ const neededName=row.warnings.includes(exporterWarning);
+ row.warnings=row.warnings.filter(warning=>warning!==exporterWarning);
+ if (neededName && !row.reviewed && row.status==='pending' &&
+     !row.warnings.some(warning=>warning!=='Location is missing.' || !row.alias)) row.status='included';
+}
+function nameReviewedExporter(state,row,exporter) {
+ if (!isExporterPlaceholder(row.sender) || !validExporterName(exporter)) return;
+ const rawSource=row.selfSourceId || row.sourceId || row.id;
+ const sourceId=rawSource.replace(/\|you\|(?=\d+$)/i,()=> '|'+exporter+'|');
+ const currentSource=row.sourceId || row.id;
+ const siblings=state.rows.filter(candidate=>(candidate.sourceId || candidate.id)===currentSource);
+ if (state.rows.some(candidate=>!siblings.includes(candidate) && personKey(candidate.sourceId || candidate.id)===personKey(sourceId))) {
+  throw Error('A submission from this exporter already exists at that time. Check it before including this entry.');
+ }
+ for (const candidate of siblings) attributeExporter(candidate,exporter,sourceId,rawSource);
+}
+function prepareMessages(messages,group,exporter) {
+ const slots=new Map();
+ return messages.map(message=>{
+  const self=isExporterPlaceholder(message.sender);
+  const sender=self && exporter ? exporter : message.sender;
+  const prefix=group==='ladies' ? 'ladies|' : '';
+  const source=prefix+[message.date,message.time,sender].join('|');
+  const slot=personKey(source);
+  const ordinal=slots.get(slot) || 0;
+  slots.set(slot,ordinal+1);
+  const id=source+'|'+ordinal+(self && !exporter ? '|unresolved|'+message.fingerprint : '');
+  return {...message,id,sender,group,
+   ...(self ? {selfSourceId:prefix+message.id} : {})};
+ });
+}
 const places = [
  ['Adelaide', /\b(?:adelaide|adelside|adel|adl)\b/i],
  ['Gandhinagar', /\b(?:gandhinagar|ghandinagar)\b/i],
@@ -45,7 +89,7 @@ const trimField = value => value.replace(/^[\s,.:;|()\-–—]+|[\s,.:;|()\-–�
 const withoutGreeting = value => value.replace(/^(?:(?:jay|jai|jayshree)\s+(?:(?:shree|shri|three)\s+)?swaminarayan|swaminarayan)[\s,.!🙏\uFE0F]*/i, '').trim();
 const countPattern = /(?<![\d/.+])(?:\d{1,3}(?:,\d{3})+|\d+)(?![\d/.])/g;
 const negativeOrDecimal = /^-\d|\(-\d|\d\.\d|\d,\d{1,2}(?!\d)/;
-function familyParts(line, settings, sender) {
+function familyParts(line, settings, sender, group) {
  if (negativeOrDecimal.test(line)) return null;
  const numbers = [...line.matchAll(countPattern)];
  if (numbers.length !== 1) return null;
@@ -77,7 +121,7 @@ function familyParts(line, settings, sender) {
  // An unknown dash-delimited suffix is normally a place. Preserve the existing place parser.
  const relationship = /^(?:mother|father|mum|mom|dad|son|daughter|child|wife|husband|grandmother|grandfather)$/i;
  if (after && !place && !/\(/.test(rawAfter) &&
-     !relationship.test(after) && !settings.family?.[familyKey(sender,after)]) return null;
+     !relationship.test(after) && !settings.family?.[familyKey(sender,after,group)]) return null;
  const label = trimField((before || after).replace(/^(?:on behalf of|for|my)\s+/i, ''));
  if (label && !/^[\p{L}][\p{L}\p{M}'’ .-]{0,49}$/u.test(label)) return null;
  if (after && /\b(?:bhai|please|thanks|good|done)\b/i.test(label)) return null;
@@ -107,7 +151,7 @@ function extractRows(message, settings) {
   base.warnings.push('Confirm the positive whole-number count.');
   return [base];
  }
- const parts = lines.map(line => familyParts(line,settings,message.sender));
+ const parts = lines.map(line => familyParts(line,settings,message.sender,message.group));
  if (!parts.length || parts.some(part => !part)) return [base];
  const hasNames = parts.some(part => part.label);
  if (parts.length > 1 && !hasNames && parts.filter(part => !part.label).length > 1) return [base];
@@ -115,7 +159,7 @@ function extractRows(message, settings) {
  const occurrences = new Map();
  return parts.map(part => {
   const alias = /^(?:me|mine|myself|self)$/i.test(part.label) ? '' : part.label;
-  const profile = alias ? settings.family?.[familyKey(message.sender,alias)] : null;
+  const profile = alias ? settings.family?.[familyKey(message.sender,alias,message.group)] : null;
   const label = alias ? alias[0].toUpperCase() + alias.slice(1) : '';
   const person = profile?.person || label || message.sender;
   const location = part.location || sharedLocation || profile?.location || '';
@@ -133,29 +177,73 @@ function extractRows(message, settings) {
  });
 }
 function rememberFamily(settings, row) {
- if (!row.alias || !row.person || !row.location || row.status!=='included') return;
- settings.family = {...settings.family,[familyKey(row.sender,row.alias)]:{person:row.person,location:row.location}};
+ if (!row.alias || !row.person || !row.location || isExporterPlaceholder(row.sender) || row.status!=='included') return;
+ settings.family = {...settings.family,[familyKey(row.sender,row.alias,row.group)]:{person:row.person,location:row.location}};
 }
-function importChat(state,input,fileName) {
+function importChat(state,input,fileName,options={}) {
+ const group=options.group ?? 'original';
+ if (group!=='original' && group!=='ladies') throw Error('Choose which WhatsApp group this export came from.');
+ const exporter=canonical(options.exporter);
+ if (exporter && !validExporterName(exporter)) throw Error('Enter the exporter’s name or leave it blank for review.');
  const parsed=parseChat(input,state.settings.dateFormat);
+ const messages=prepareMessages(parsed.messages,group,exporter);
  const map=new Map(state.rows.map(r=>[r.id,JSON.parse(JSON.stringify(r))]));
- const byMessage = new Map();
+ const byMessage=new Map(), bySelfSource=new Map();
  for (const row of map.values()) {
-  const id = row.sourceId || row.id;
+  const id=personKey(row.sourceId || row.id);
   if (!byMessage.has(id)) byMessage.set(id,[]);
   byMessage.get(id).push(row);
+  if (row.selfSourceId) {
+   const selfId=personKey(row.selfSourceId);
+   if (!bySelfSource.has(selfId)) bySelfSource.set(selfId,new Set());
+   bySelfSource.get(selfId).add(id);
+  }
  }
  let added=0,updated=0,duplicate=0,beforeStart=0,ignored=0;
  const latest = new Map();
- for (const message of parsed.messages) {
+ for (const message of messages) {
   if (message.date < state.settings.startDate) { beforeStart++; continue; }
-  const previous = byMessage.get(message.id) || [];
-  const rows = extractRows(message,state.settings);
-  const senderDay = JSON.stringify([message.date,personKey(message.sender)]);
-  if (previous.length && previous.every(r => r.fingerprint === message.fingerprint)) {
-   duplicate += previous.length;
+  const sourceKey=personKey(message.id);
+  const selfKey=personKey(message.selfSourceId);
+  const senderDay=JSON.stringify([group,message.date,personKey(message.sender)]);
+  let previous=byMessage.get(sourceKey) || [];
+  let resolveExisting=false;
+  if (message.selfSourceId) {
+   const possibleSources=new Set([selfKey,...(bySelfSource.get(selfKey) || [])]);
+   const matches=Array.from(possibleSources, id=>byMessage.get(id))
+    .filter(rows=>rows?.length && rows.every(row=>row.fingerprint===message.fingerprint));
+   const provisional=matches.filter(rows=>rows.every(row=>isExporterPlaceholder(row.sender)));
+   if (exporter && provisional.length===1) {
+    const unresolved=provisional[0];
+    if (!previous.length) {
+     previous=unresolved;
+     resolveExisting=true;
+    } else if (previous.every(row=>row.fingerprint===message.fingerprint) &&
+               unresolved.every(row=>row.status==='pending' && !row.reviewed && row.warnings.includes(exporterWarning))) {
+     for (const row of unresolved) map.delete(row.id);
+     byMessage.delete(personKey(unresolved[0].sourceId || unresolved[0].id));
+    }
+   }
+   if (!exporter && !previous.length && matches.length===1) previous=matches[0];
+  }
+  if (previous.length && previous.every(row=>row.fingerprint===message.fingerprint)) {
+   if (resolveExisting) {
+    for (const row of previous) {
+     attributeExporter(row,exporter,message.id,message.selfSourceId);
+     updated++;
+    }
+   } else {
+    duplicate+=previous.length;
+    if (exporter && message.selfSourceId) for (const row of previous) row.selfSourceId ||= message.selfSourceId;
+   }
    latest.set(senderDay,previous);
    continue;
+  }
+  const rows=extractRows(message,state.settings);
+  if (isExporterPlaceholder(message.sender)) for (const row of rows) {
+   row.sourceId=message.id;
+   row.status='pending';
+   row.warnings.push(exporterWarning);
   }
   if (!rows.length) {
    ignored++;
@@ -171,6 +259,17 @@ function importChat(state,input,fileName) {
    }
   }
   const changed = previous.length > 0;
+  const oldIds=new Map(previous.map(row=>{
+   const suffix=row.id.match(/\|family\|[^|]*\|\d+$/)?.[0] || '';
+   return [personKey(suffix),row.id];
+  }));
+  for (const row of rows) {
+   const suffix=personKey(row.id.slice(message.id.length));
+   if (oldIds.has(suffix)) {
+    row.id=oldIds.get(suffix);
+    row.sourceId=message.id;
+   }
+  }
   const nextIds = new Set(rows.map(r=>r.id));
   for (const row of previous) {
    if (nextIds.has(row.id)) continue;
@@ -195,7 +294,8 @@ function importChat(state,input,fileName) {
  const warning='Several submissions for this participant on the same day.';
  for (const row of rows) {
   if (row.status==='excluded') continue;
-  const key=JSON.stringify([row.date,personKey(row.sender),personKey(row.person)]);
+  if (isExporterPlaceholder(row.sender)) continue;
+  const key=JSON.stringify([row.group || 'original',row.date,personKey(row.sender),personKey(row.person)]);
   if (!groups.has(key)) groups.set(key,[]);
   groups.get(key).push(row);
  }
@@ -206,7 +306,7 @@ function importChat(state,input,fileName) {
    if (!row.reviewed) row.status='pending';
   }
  }
- const result={added,updated,duplicate,beforeStart,ignored,format:parsed.format,name:fileName||'Chat export',at:new Date().toISOString()};
+ const result={added,updated,duplicate,beforeStart,ignored,group,format:parsed.format,name:fileName||'Chat export',at:new Date().toISOString()};
  const next={...state,rows,weeks:JSON.parse(JSON.stringify(state.weeks)),imports:[...state.imports,result].slice(-30)};
  invalidateWeeks(next);
  return {state:next,result};
@@ -245,7 +345,7 @@ function validateBackup(d){if(d?.settings?.theme!==undefined&&!['anniversary','n
  const family=d.settings.family;
  if(!family||typeof family!=='object'||Array.isArray(family)||Object.values(family).some(entry=>!entry||typeof entry.person!=='string'||!entry.person||typeof entry.location!=='string'||!entry.location))throw Error('Invalid saved family details.');
 }
-const ids=new Set();for(const r of d.rows){if(!r||typeof r.id!=='string'||ids.has(r.id)||(r.sourceId!==undefined&&typeof r.sourceId!=='string')||(r.alias!==undefined&&typeof r.alias!=='string')||!validDate(r.date)||typeof r.sender!=='string'||typeof r.person!=='string'||typeof r.location!=='string'||typeof r.body!=='string'||typeof r.fingerprint!=='string'||!Array.isArray(r.warnings)||!r.warnings.every(w=>typeof w==='string')||!['pending','included','excluded'].includes(r.status)||!['count','mala'].includes(r.unit)||(r.count!==null&&(!Number.isSafeInteger(r.count)||r.count<0))||(r.status==='included'&&(r.unit!=='count'||!r.count)))throw Error('The backup contains an invalid count record.');ids.add(r.id);}for(const[k,w]of Object.entries(d.weeks))if(!validDate(k)||weekOf(k)!==k||!w||!Number.isSafeInteger(w.total)||w.total<0||typeof w.signature!=='string')throw Error('The backup contains an invalid weekly record.');if(d.settings.goal!==undefined&&(!Number.isSafeInteger(d.settings.goal)||d.settings.goal<1))throw Error('Invalid shared Jaap target.');if(d.settings.glowTarget!==undefined&&(!Number.isSafeInteger(d.settings.glowTarget)||d.settings.glowTarget<1))throw Error('Invalid map brightness target.');if(d.settings.mapBasis!==undefined&&!['weekly','overall'].includes(d.settings.mapBasis))throw Error('Invalid map count basis.');if(d.settings.locations!==undefined){if(!d.settings.locations||typeof d.settings.locations!=='object'||Array.isArray(d.settings.locations))throw Error('Invalid map locations.');for(const v of Object.values(d.settings.locations))if(!v||!Number.isFinite(v.lat)||v.lat<-90||v.lat>90||!Number.isFinite(v.lon)||v.lon<-180||v.lon>180||!Number.isFinite(v.hue)||v.hue<0||v.hue>=360)throw Error('Invalid map coordinates or colour.');}const recordState={...d};delete recordState.logoAssets;const out=JSON.parse(JSON.stringify(recordState));out.settings={...fresh().settings,...out.settings};if(d.settings.designVersion===undefined){out.settings.theme='anniversary';out.settings.designVersion=1;}invalidateWeeks(out);return out;}
-function csv(rows){const q=v=>{let s=String(v??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"';};return'\ufeff'+[['Date','Member','Submitted by','Location','Count','Unit','Status','Notes','Original message'],...rows.map(r=>[r.date,r.person,r.sender,r.location,r.count,r.unit,r.status,r.note,r.body])].map(r=>r.map(q).join(',')).join('\r\n');}
-return{defaultBranding,validateBranding,layoutLogos,START,clean,canonical,validDate,shift,weekOf,dateLabel,parseChat,importChat,extractRow,rememberFamily,resetCounts,included,sum,rowsForWeek,finalise,summary,invalidateWeeks,fresh,validateBackup,csv};
+const ids=new Set();for(const r of d.rows){if(!r||typeof r.id!=='string'||ids.has(r.id)||(r.group!==undefined&&r.group!=='original'&&r.group!=='ladies')||(r.selfSourceId!==undefined&&typeof r.selfSourceId!=='string')||(r.sourceId!==undefined&&typeof r.sourceId!=='string')||(r.alias!==undefined&&typeof r.alias!=='string')||!validDate(r.date)||typeof r.sender!=='string'||typeof r.person!=='string'||typeof r.location!=='string'||typeof r.body!=='string'||typeof r.fingerprint!=='string'||!Array.isArray(r.warnings)||!r.warnings.every(w=>typeof w==='string')||!['pending','included','excluded'].includes(r.status)||!['count','mala'].includes(r.unit)||(r.count!==null&&(!Number.isSafeInteger(r.count)||r.count<0))||(r.status==='included'&&(r.unit!=='count'||!r.count)))throw Error('The backup contains an invalid count record.');ids.add(r.id);}for(const[k,w]of Object.entries(d.weeks))if(!validDate(k)||weekOf(k)!==k||!w||!Number.isSafeInteger(w.total)||w.total<0||typeof w.signature!=='string')throw Error('The backup contains an invalid weekly record.');if(d.settings.goal!==undefined&&(!Number.isSafeInteger(d.settings.goal)||d.settings.goal<1))throw Error('Invalid shared Jaap target.');if(d.settings.glowTarget!==undefined&&(!Number.isSafeInteger(d.settings.glowTarget)||d.settings.glowTarget<1))throw Error('Invalid map brightness target.');if(d.settings.mapBasis!==undefined&&!['weekly','overall'].includes(d.settings.mapBasis))throw Error('Invalid map count basis.');if(d.settings.locations!==undefined){if(!d.settings.locations||typeof d.settings.locations!=='object'||Array.isArray(d.settings.locations))throw Error('Invalid map locations.');for(const v of Object.values(d.settings.locations))if(!v||!Number.isFinite(v.lat)||v.lat<-90||v.lat>90||!Number.isFinite(v.lon)||v.lon<-180||v.lon>180||!Number.isFinite(v.hue)||v.hue<0||v.hue>=360)throw Error('Invalid map coordinates or colour.');}const recordState={...d};delete recordState.logoAssets;const out=JSON.parse(JSON.stringify(recordState));out.settings={...fresh().settings,...out.settings};if(d.settings.designVersion===undefined){out.settings.theme='anniversary';out.settings.designVersion=1;}invalidateWeeks(out);return out;}
+function csv(rows){const q=v=>{let s=String(v??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"';};return'\ufeff'+[['Date','Member','Submitted by','WhatsApp group','Location','Count','Unit','Status','Notes','Original message'],...rows.map(r=>[r.date,r.person,r.sender,groupLabel(r.group),r.location,r.count,r.unit,r.status,r.note,r.body])].map(r=>r.map(q).join(',')).join('\r\n');}
+return{defaultBranding,validateBranding,layoutLogos,START,clean,canonical,validDate,shift,weekOf,dateLabel,parseChat,importChat,extractRow,rememberFamily,resetCounts,groupLabel,isExporterPlaceholder,validExporterName,nameReviewedExporter,included,sum,rowsForWeek,finalise,summary,invalidateWeeks,fresh,validateBackup,csv};
 });
