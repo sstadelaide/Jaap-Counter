@@ -189,3 +189,30 @@ test('binding a provisional You copy to an already recorded name avoids a duplic
  assert.equal(confirmed.rows.length,1);
  assert.equal(J.sum(confirmed.rows),765);
 });
+
+test('city labels avoid other labels and pins on a clustered poster map',()=>{
+ const locations=['Adelaide','Melbourne','Sydney','Maitland','Canberra','Brisbane','Hobart'].map(name=>({name,count:500,...M.resolve(name)}));
+ const {labels,key}=M.layoutCities({locations,unmapped:[]});
+ assert.equal(key,null);
+ assert.equal(labels.length,locations.length);
+ for(const {r,p} of labels) {
+  assert(r.x>=77 && r.y>=274 && r.x+r.w<=1842 && r.y+r.h<=893);
+  for(const other of labels) {
+   if(other.r!==r) assert(r.x+r.w<=other.r.x || other.r.x+other.r.w<=r.x || r.y+r.h<=other.r.y || other.r.y+other.r.h<=r.y);
+   assert(other.p.x+9<r.x || other.p.x-9>r.x+r.w || other.p.y+9<r.y || other.p.y-9>r.y+r.h);
+  }
+ }
+});
+test('the crowded city key has a separate slot for every detected location',()=>{
+ const locations=Array.from({length:90},(_,i)=>({name:'Sample city '+i,count:100+i,lat:-32,lon:151,hue:i}));
+ const noPin={name:'Location awaiting coordinates',count:100,hue:220};
+ const {labels,key}=M.layoutCities({locations,unmapped:[noPin]});
+ assert.equal(labels.length,0);
+ assert.equal(key.entries.length,91);
+ assert.equal(new Set(key.entries.map(item=>item.x+','+item.y)).size,91);
+ assert.equal(new Set(key.entries.filter(item=>item.marker).map(item=>item.marker.x+','+item.marker.y)).size,90);
+ assert(key.entries.every(item=>item.x+key.columnWidth<=1840 && item.y+key.rowHeight<=893));
+ assert.equal(key.entries.at(-1).l,noPin);
+ assert.equal(key.entries.at(-1).number,null);
+ assert.equal(key.entries.at(-1).marker,null);
+});
