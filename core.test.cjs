@@ -235,3 +235,56 @@ test('full-width city labels keep a manually moved card and its geographic pin',
  settings.settings.posterLabels=positions;
  assert.deepEqual(J.validateBackup(settings).settings.posterLabels,positions);
 });
+
+
+test('Adelaide aliases are accepted in WhatsApp text and combined with legacy spellings',()=>{
+ const input=[
+  msg(23,'8:10','Example One','120 ADE'),
+  msg(23,'8:11','Example Two','ADL: 250'),
+  msg(23,'8:12','Example Three','430 - Adelaide'),
+  msg(23,'8:13','Example Four','Ade 125 Nairobi')
+ ].join('\n');
+ const state=J.importChat(J.fresh(),input).state;
+ assert.deepEqual(state.rows.map(row=>[row.location,row.count,row.status]),[
+  ['Adelaide',120,'included'],['Adelaide',250,'included'],['Adelaide',430,'included'],['Nairobi',125,'included']
+ ]);
+ state.rows[0].location='ADE';
+ state.rows[1].location='adl';
+ assert.equal(J.summary(state,'2026-11-23').locations.Adelaide,800);
+ assert.deepEqual(M.buildData(state,'2026-11-23').locations.map(location=>[location.name,location.count]),[['Adelaide',800],['Nairobi',125]]);
+ assert.equal(M.resolve('ADE').lat,M.resolve('Adelaide').lat);
+ assert(J.csv([state.rows[0]]).includes('"Adelaide"'));
+});
+test('all counts through the selected week include past drafts, exclude review and future entries',()=>{
+ const raw=[
+  msg(22,'8:00','Pre-start','9900 Adelaide'),msg(23,'8:00','Example One','420 Adelaide'),
+  msg(29,'8:00','Example Two','9000 Perth'),msg(30,'8:00','Example Three','175 Sydney'),
+  '12/07/26, 8:00 PM - Future example: 20000 Adelaide'
+ ].join('\n');
+ const state=J.importChat(J.fresh(),raw).state;
+ state.rows.find(row=>row.location==='Perth').status='pending';
+ const before=JSON.stringify(state.weeks);
+ const week='2026-11-30';
+ assert.equal(M.buildData(state,week).count,175);
+ state.settings.mapBasis='to-date';
+ state.settings.openingBalance=30;
+ const cumulative=M.buildData(state,week);
+ assert.equal(cumulative.count,595);
+ assert.equal(cumulative.opening,30);
+ assert.equal(cumulative.latest,'2026-11-30');
+ assert.deepEqual(cumulative.locations.map(location=>[location.name,location.count]),[['Adelaide',420],['Sydney',175]]);
+ assert.equal(JSON.stringify(state.weeks),before);
+ assert.equal(J.summary(state,week).overall,205);
+ assert.equal(M.buildData(state,'2026-11-23').count,420);
+ assert.equal(J.validateBackup(state).settings.mapBasis,'to-date');
+});
+test('counts-only location labels use smaller cards with the same pins',()=>{
+ const state=J.importChat(J.fresh(),[msg(23,'8:10','Example One','125 Adelaide'),msg(23,'8:11','Example Two','400 Sydney')].join('\n')).state;
+ const normal=M.layoutCities(M.buildData(state,'2026-11-23'));
+ state.settings.showLocationNames=false;
+ const compact=M.layoutCities(M.buildData(state,'2026-11-23'));
+ assert.equal(compact.labels.length,normal.labels.length);
+ assert(compact.labels.every((item,i)=>item.r.w<normal.labels[i].r.w && item.r.h<normal.labels[i].r.h));
+ assert.deepEqual(compact.labels.map(item=>item.p),normal.labels.map(item=>item.p));
+ assert.equal(J.validateBackup(state).settings.showLocationNames,false);
+});

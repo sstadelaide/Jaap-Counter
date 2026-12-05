@@ -7,20 +7,30 @@ const known={
 };
 const key=s=>String(s).toLowerCase().replace(/[^a-z0-9]/g,'').replace(/^ghandinagar$/,'gandhinagar');
 const generatedHue=s=>{let n=0;for(const c of String(s))n=(n*31+c.charCodeAt(0))>>>0;return n%360;};
-function resolve(name,settings={}){const override=settings.locations?.[name],base=known[key(name)]||{hue:generatedHue(name)};return{...base,...override};}
+function resolve(name,settings={}){const city=J.canonicalLocation(name),override=settings.locations?.[city],base=known[key(city)]||{hue:generatedHue(city)};return{...base,...override};}
 function intensity(count,target=100000){return Math.sqrt(Math.max(0,Math.min(1,count/Math.max(1,target))));}
 function project(lon,lat){return{x:95+(lon+180)/360*1730,y:270+(84-lat)/144*600};}
 function buildData(state,week){
- const basis=state.settings.mapBasis||'overall',rows=J.rowsForWeek(state,week).slice();
- if(basis==='overall')for(const[w,saved]of Object.entries(state.weeks))if(w<week&&!saved.stale)rows.push(...J.rowsForWeek(state,w));
- const totals=new Map();
- let unassigned=0;
- for(const row of J.included(rows)){
-  if(!row.location){unassigned+=row.count;continue;}
-  totals.set(row.location,(totals.get(row.location)||0)+row.count);
+ const basis=state.settings.mapBasis||'overall',lastDay=J.shift(week,6);
+ const rows=basis==='to-date' ?
+  state.rows.filter(row=>row.date>=state.settings.startDate && row.date<=lastDay) : J.rowsForWeek(state,week);
+ if(basis==='overall')for(const [earlier,saved] of Object.entries(state.weeks)){
+  if(earlier<week&&!saved.stale)rows.push(...J.rowsForWeek(state,earlier));
  }
- const locations=[...totals].map(([name,count])=>({name,count,...resolve(name,state.settings)})).sort((a,b)=>b.count-a.count);
- return{basis,unassigned,locations:locations.filter(l=>Number.isFinite(l.lat)&&Number.isFinite(l.lon)),unmapped:locations.filter(l=>!Number.isFinite(l.lat)||!Number.isFinite(l.lon)),opening:basis==='overall'?state.settings.openingBalance:0};
+ const totals=new Map();
+ let unassigned=0,count=0,latest=null;
+ for(const row of J.included(rows)){
+  count+=row.count;
+  if(!latest || row.date>latest) latest=row.date;
+  const city=J.canonicalLocation(row.location);
+  if(!city){unassigned+=row.count;continue;}
+  totals.set(city,(totals.get(city)||0)+row.count);
+ }
+ const locations=[...totals].map(([name,total])=>({name,count:total,...resolve(name,state.settings)})).sort((a,b)=>b.count-a.count);
+ return {basis,count,latest,unassigned,showLocationNames:state.settings.showLocationNames!==false,
+  locations:locations.filter(l=>Number.isFinite(l.lat)&&Number.isFinite(l.lon)),
+  unmapped:locations.filter(l=>!Number.isFinite(l.lat)||!Number.isFinite(l.lon)),
+  opening:basis==='weekly'?0:state.settings.openingBalance};
 }
 const mapPanel = {x:64,y:258,w:1792,h:651};
 const keyPanel = {x:1096,y:274,w:744,h:619};
@@ -94,7 +104,9 @@ function layoutCities(data,positions={}){
   return {l,p:{x:p.x,y:clamp(p.y,275,892)}};
  });
  const cities=[...plotted,...data.unmapped.map(l=>({l,p:null}))];
- for(const size of [calloutSize,{w:174,h:59},{w:138,h:48}]){
+ const showNames=data.showLocationNames!==false;
+ const sizes=showNames?[calloutSize,{w:174,h:59},{w:138,h:48}]:[{w:107,h:42},{w:92,h:36},{w:76,h:31}];
+ for(const size of sizes){
   const capacity=Math.floor((calloutEdges.right-calloutEdges.left+12)/(size.w+12))*
    Math.floor((calloutEdges.bottom-calloutEdges.top+12)/(size.h+12));
   if(cities.length>capacity) continue;
@@ -124,6 +136,9 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
  const x=canvas.getContext('2d'),s=J.summary(state,week),data=buildData(state,week),anniversary=state.settings.theme==='anniversary',night=state.settings.theme==='night',target=state.settings.glowTarget||100000,final=s.final&&!s.unfinished&&!data.unmapped.length,fmt=n=>new Intl.NumberFormat('en-AU').format(n);
  const bg=anniversary?'#fff2e3':night?'#101b2a':'#fff6e9',fg=anniversary?'#5d0010':night?'#f7ead3':'#632f25',muted=anniversary?'#8b5c53':night?'#a5b6c8':'#8b6d56',gold=anniversary?'#996a32':'#d8ab62',mapBg=anniversary?'#f7e5d0':night?'#122235':'#eee9dd',land=anniversary?'#d1b397':night?'#293e50':'#d4d6c6',border=anniversary?'#9c6d5266':night?'#526b7955':'#a1ac9b80';
  const cityLayout=layoutCities(data,positions);
+ const overall=data.basis==='to-date' ? data.count+data.opening : s.overall;
+ const overallLabel=data.basis==='to-date' ? (final?'TOTAL TO DATE':'TOTAL TO DATE · DRAFT') :
+  (final?'OVERALL TOTAL':'OVERALL · DRAFT');
  const pixelScale=canvas.width/1920;x.setTransform(pixelScale,0,0,canvas.height/1080,0,0);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';x.clearRect(0,0,1920,1080);x.fillStyle=bg;x.fillRect(0,0,1920,1080);
  function text(t,px,py,size=24,color=fg,align='left',font='Segoe UI',max=1700,weight='400'){x.textAlign=align;x.fillStyle=color;do{x.font=weight+' '+size+'px '+font;if(x.measureText(t).width<=max||size<=10)break;size--;}while(true);x.fillText(t,px,py);}
  function fitLine(t,px,py,size,color,max,align='left',weight='500'){
@@ -137,8 +152,8 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
  const range=J.dateLabel(week).replace(/ \d{4}$/,'')+' – '+J.dateLabel(J.shift(week,6));text(range.toUpperCase(),hx,226,18,gold,'left','Segoe UI',hm,'600');
  box(1240,57,275,156,anniversary?'#f0ddc2':night?'#1c2c3e':'#eddfc8');box(1532,57,303,156,anniversary?'#5d0010':night?'#30413e':'#713429');
  text('THIS WEEK',1262,96,17,night?'#a6bccb':'#8b6952','left','Segoe UI',240,'600');text(fmt(s.weekly),1262,170,55,fg,'left','Segoe UI',240,'600');
- text(final?'OVERALL TOTAL':'OVERALL · DRAFT',1555,96,17,night?'#bdd0b8':'#efce9d','left','Segoe UI',255,'600');text(fmt(s.overall),1555,170,55,night?'#ecf6d7':'#fff2dc','left','Segoe UI',255,'600');
- const goal=state.settings.goal||5000000,pct=s.overall/goal*100;box(1240,224,595,5,night?'#2d4050':'#dfd1bd',3);if(pct>0)box(1240,224,595*Math.min(1,pct/100),5,gold,3);text('TARGET '+fmt(goal)+' CHANTS · '+new Intl.NumberFormat('en-AU',{maximumFractionDigits:2}).format(pct)+'%',1240,248,15,gold,'left','Segoe UI',595,'600');box(64,258,1792,651,mapBg,18);x.save();x.beginPath();x.roundRect(64,258,1792,651,18);x.clip();
+ text(overallLabel,1555,96,17,night?'#bdd0b8':'#efce9d','left','Segoe UI',255,'600');text(fmt(overall),1555,170,55,night?'#ecf6d7':'#fff2dc','left','Segoe UI',255,'600');
+ const goal=state.settings.goal||5000000,pct=overall/goal*100;box(1240,224,595,5,night?'#2d4050':'#dfd1bd',3);if(pct>0)box(1240,224,595*Math.min(1,pct/100),5,gold,3);text('TARGET '+fmt(goal)+' CHANTS · '+new Intl.NumberFormat('en-AU',{maximumFractionDigits:2}).format(pct)+'%',1240,248,15,gold,'left','Segoe UI',595,'600');box(64,258,1792,651,mapBg,18);x.save();x.beginPath();x.roundRect(64,258,1792,651,18);x.clip();
  x.save();
  if(cityLayout.key){x.translate(keyMapOffset.x,keyMapOffset.y);x.scale(keyMapScale,keyMapScale);}
  // An equirectangular base map. Country geometry is local public-domain Natural Earth data.
@@ -175,7 +190,7 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
   const {entries,rowHeight,columnWidth,badgeSize}=cityLayout.key;
   const card=night?'#142334':'#fffaf0';
   box(keyPanel.x,keyPanel.y,keyPanel.w,keyPanel.h,card,12);
-  text('COUNTS BY CITY',keyPanel.x+15,keyPanel.y+29,17,gold,'left','Segoe UI',keyPanel.w-30,'600');
+  text(data.showLocationNames?'COUNTS BY CITY':'COUNTS BY PIN',keyPanel.x+15,keyPanel.y+29,17,gold,'left','Segoe UI',keyPanel.w-30,'600');
   for(const {l,marker,number,x:px,y:py} of entries) {
    const color='hsl('+l.hue+',65%,'+(night?67:32)+'%)';
    if(marker) {
@@ -186,25 +201,29 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
    const valueY=py+rowHeight*.68;
    const left=px+markWidth+2,right=px+columnWidth-4;
    fitLine(number===null?'–':String(number),px,valueY,size,color,markWidth,'left','700');
-   fitLine(l.name,left,valueY,size,fg,Math.max(1,right-left-countWidth-8));
-   fitLine(fmt(l.count),right,valueY,size,fg,countWidth,'right','600');
+   if(data.showLocationNames)fitLine(l.name,left,valueY,size,fg,Math.max(1,right-left-countWidth-8));
+   fitLine(fmt(l.count),right,valueY,size,fg,data.showLocationNames?countWidth:right-left,'right','600');
   }
  }else for(const {l,r,p} of cityLayout.labels) {
   const strength=intensity(l.count,target),color=p?cityColour(l,strength):muted;
-  const scale=r.h/calloutSize.h,padding=Math.round(16*scale);
+  const scale=r.h/(data.showLocationNames?calloutSize.h:42),padding=Math.round((data.showLocationNames?16:11)*scale);
   x.shadowColor=color;x.shadowBlur=(4+16*strength)*pixelScale*scale;
   box(r.x,r.y,r.w,r.h,night?'#142334f0':'#fffaf0f5',9*scale);
   x.shadowBlur=0;x.strokeStyle=color;x.lineWidth=1.1;
   if(!p) x.setLineDash([4,3]);
   x.beginPath();x.roundRect(r.x,r.y,r.w,r.h,9*scale);x.stroke();x.setLineDash([]);
   box(r.x,r.y+12*scale,4*scale,r.h-24*scale,color,2);
-  fitLine(l.name,r.x+padding,r.y+27*scale,20*scale,fg,r.w-padding*2);
   const valueColour=p&&anniversary?'hsl('+l.hue+',72%,27%)':color;
-  fitLine(fmt(l.count),r.x+padding,r.y+62*scale,32*scale,valueColour,r.w-padding*2,'left','600');
+  if(data.showLocationNames){
+   fitLine(l.name,r.x+padding,r.y+27*scale,20*scale,fg,r.w-padding*2);
+   fitLine(fmt(l.count),r.x+padding,r.y+62*scale,32*scale,valueColour,r.w-padding*2,'left','600');
+  }else{
+   fitLine(fmt(l.count),r.x+r.w/2,r.y+29*scale,24*scale,valueColour,r.w-padding*2,'center','700');
+  }
  }
- x.restore();text(data.basis==='overall'?'OVERALL COUNTS BY LOCATION':'THIS WEEK’S COUNTS BY LOCATION',85,946,17,gold,'left','Segoe UI',650,'600');
+ x.restore();text(data.basis==='weekly'?'THIS WEEK’S COUNTS BY LOCATION':data.basis==='to-date'?'ALL WEEKS BY LOCATION':'OVERALL COUNTS BY LOCATION',85,946,17,gold,'left','Segoe UI',650,'600');
  const grad=x.createLinearGradient(900,930,1060,930);grad.addColorStop(0,'hsl(151,75%,30%)');grad.addColorStop(1,'hsl(151,85%,73%)');box(900,931,160,9,grad,4);text('Full glow at '+fmt(target),1080,946,17,muted,'left','Segoe UI',220);
- const notes=[];if(!final){notes.push('DRAFT');if(s.pending)notes.push(s.pending+' entries to review');if(s.unfinished)notes.push('Earlier weeks incomplete');const latest=s.rows.length?s.rows.reduce((a,r)=>r.date>a?r.date:a,week):week;notes.push('Received through '+J.dateLabel(latest));}else notes.push('Finalised weekly record');if(data.unmapped.length)notes.push(data.unmapped.length+' awaiting map '+(data.unmapped.length===1?'pin':'pins'));if(data.unassigned)notes.push(fmt(data.unassigned)+' without a location');if(data.opening)notes.push('Opening balance '+fmt(data.opening)+' has no location allocation');text(notes.join(' · '),740,986,17,muted,'center','Segoe UI',1100);text(state.settings.footer,740,1037,29,fg,'center','Georgia',1100);text('Made with Natural Earth',85,1055,10,muted,'left','Segoe UI',200);
+ const notes=[];if(!final){notes.push('DRAFT');if(s.pending)notes.push(s.pending+' entries to review');if(s.unfinished)notes.push('Earlier weeks incomplete');const latest=data.basis==='to-date'?data.latest:s.rows.reduce((a,r)=>!a||r.date>a?r.date:a,null);if(latest)notes.push('Received through '+J.dateLabel(latest));}else notes.push('Finalised weekly record');if(data.unmapped.length)notes.push(data.unmapped.length+' awaiting map '+(data.unmapped.length===1?'pin':'pins'));if(data.unassigned)notes.push(fmt(data.unassigned)+' without a location');if(data.opening)notes.push('Opening balance '+fmt(data.opening)+' has no location allocation');text(notes.join(' · '),740,986,17,muted,'center','Segoe UI',1100);text(state.settings.footer,740,1037,29,fg,'center','Georgia',1100);text('Made with Natural Earth',85,1055,10,muted,'left','Segoe UI',200);
  return {...data,cityLayout};
 }
 function hueToHex(h){const s=.75,l=.55,a=s*Math.min(l,1-l),f=n=>{const k=(n+h/30)%12;return Math.round(255*(l-a*Math.max(-1,Math.min(k-3,9-k,1)))).toString(16).padStart(2,'0');};return'#'+f(0)+f(8)+f(4);}
