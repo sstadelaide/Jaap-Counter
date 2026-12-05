@@ -186,6 +186,20 @@ function rememberFamily(settings, row) {
  if (!row.alias || !row.person || !row.location || isExporterPlaceholder(row.sender) || row.status!=='included') return;
  settings.family = {...settings.family,[familyKey(row.sender,row.alias,row.group)]:{person:row.person,location:row.location}};
 }
+const oldSameDayWarnings=new Set([
+ 'Several submissions from this sender on the same day.',
+ 'Several submissions for this participant on the same day.'
+]);
+function clearSameDayReview(row) {
+ if(!row.warnings.some(warning=>oldSameDayWarnings.has(warning)))return;
+ row.warnings=row.warnings.filter(warning=>!oldSameDayWarnings.has(warning));
+ if(row.status!=='pending'||row.reviewed||row.warnings.length)return;
+ if(isExporterPlaceholder(row.sender)){
+  row.warnings.push(exporterWarning);
+  return;
+ }
+ if(row.unit==='count'&&Number.isSafeInteger(row.count)&&row.count>0)row.status='included';
+}
 function importChat(state,input,fileName,options={}) {
  const group=options.group ?? 'original';
  if (group!=='original' && group!=='ladies') throw Error('Choose which WhatsApp group this export came from.');
@@ -196,6 +210,7 @@ function importChat(state,input,fileName,options={}) {
  const map=new Map(state.rows.map(r=>[r.id,JSON.parse(JSON.stringify(r))]));
  const byMessage=new Map(), bySelfSource=new Map();
  for (const row of map.values()) {
+  clearSameDayReview(row);
   const id=personKey(row.sourceId || row.id);
   if (!byMessage.has(id)) byMessage.set(id,[]);
   byMessage.get(id).push(row);
@@ -296,22 +311,6 @@ function importChat(state,input,fileName,options={}) {
   else if (changed) latest.delete(senderDay);
  }
  const rows=[...map.values()].sort((a,b)=>a.date.localeCompare(b.date)||a.line-b.line);
- const groups=new Map();
- const warning='Several submissions for this participant on the same day.';
- for (const row of rows) {
-  if (row.status==='excluded') continue;
-  if (isExporterPlaceholder(row.sender)) continue;
-  const key=JSON.stringify([row.group || 'original',row.date,personKey(row.sender),personKey(row.person)]);
-  if (!groups.has(key)) groups.set(key,[]);
-  groups.get(key).push(row);
- }
- for (const group of groups.values()) {
-  if (group.length<2) continue;
-  for (const row of group) {
-   if (!row.warnings.includes(warning)) row.warnings.push(warning);
-   if (!row.reviewed) row.status='pending';
-  }
- }
  const result={added,updated,duplicate,beforeStart,ignored,group,format:parsed.format,name:fileName||'Chat export',at:new Date().toISOString()};
  const next={...state,rows,weeks:JSON.parse(JSON.stringify(state.weeks)),imports:[...state.imports,result].slice(-30)};
  invalidateWeeks(next);
@@ -355,7 +354,7 @@ if(d.settings.family!==undefined){
  const family=d.settings.family;
  if(!family||typeof family!=='object'||Array.isArray(family)||Object.values(family).some(entry=>!entry||typeof entry.person!=='string'||!entry.person||typeof entry.location!=='string'||!entry.location))throw Error('Invalid saved family details.');
 }
-const ids=new Set();for(const r of d.rows){if(!r||typeof r.id!=='string'||ids.has(r.id)||(r.group!==undefined&&r.group!=='original'&&r.group!=='ladies')||(r.selfSourceId!==undefined&&typeof r.selfSourceId!=='string')||(r.sourceId!==undefined&&typeof r.sourceId!=='string')||(r.alias!==undefined&&typeof r.alias!=='string')||!validDate(r.date)||typeof r.sender!=='string'||typeof r.person!=='string'||typeof r.location!=='string'||typeof r.body!=='string'||typeof r.fingerprint!=='string'||!Array.isArray(r.warnings)||!r.warnings.every(w=>typeof w==='string')||!['pending','included','excluded'].includes(r.status)||!['count','mala'].includes(r.unit)||(r.count!==null&&(!Number.isSafeInteger(r.count)||r.count<0))||(r.status==='included'&&(r.unit!=='count'||!r.count)))throw Error('The backup contains an invalid count record.');ids.add(r.id);}for(const[k,w]of Object.entries(d.weeks))if(!validDate(k)||weekOf(k)!==k||!w||!Number.isSafeInteger(w.total)||w.total<0||typeof w.signature!=='string')throw Error('The backup contains an invalid weekly record.');if(d.settings.goal!==undefined&&(!Number.isSafeInteger(d.settings.goal)||d.settings.goal<1))throw Error('Invalid shared Jaap target.');if(d.settings.glowTarget!==undefined&&(!Number.isSafeInteger(d.settings.glowTarget)||d.settings.glowTarget<1))throw Error('Invalid map brightness target.');if(d.settings.mapBasis!==undefined&&!['weekly','overall','to-date'].includes(d.settings.mapBasis))throw Error('Invalid map count basis.');if(d.settings.locations!==undefined){if(!d.settings.locations||typeof d.settings.locations!=='object'||Array.isArray(d.settings.locations))throw Error('Invalid map locations.');for(const v of Object.values(d.settings.locations))if(!v||!Number.isFinite(v.lat)||v.lat<-90||v.lat>90||!Number.isFinite(v.lon)||v.lon<-180||v.lon>180||!Number.isFinite(v.hue)||v.hue<0||v.hue>=360)throw Error('Invalid map coordinates or colour.');}const recordState={...d};delete recordState.logoAssets;const out=JSON.parse(JSON.stringify(recordState));out.settings={...fresh().settings,...out.settings};if(d.settings.designVersion===undefined){out.settings.theme='anniversary';out.settings.designVersion=1;}invalidateWeeks(out);return out;}
+const ids=new Set();for(const r of d.rows){if(!r||typeof r.id!=='string'||ids.has(r.id)||(r.group!==undefined&&r.group!=='original'&&r.group!=='ladies')||(r.selfSourceId!==undefined&&typeof r.selfSourceId!=='string')||(r.sourceId!==undefined&&typeof r.sourceId!=='string')||(r.alias!==undefined&&typeof r.alias!=='string')||!validDate(r.date)||typeof r.sender!=='string'||typeof r.person!=='string'||typeof r.location!=='string'||typeof r.body!=='string'||typeof r.fingerprint!=='string'||!Array.isArray(r.warnings)||!r.warnings.every(w=>typeof w==='string')||!['pending','included','excluded'].includes(r.status)||!['count','mala'].includes(r.unit)||(r.count!==null&&(!Number.isSafeInteger(r.count)||r.count<0))||(r.status==='included'&&(r.unit!=='count'||!r.count)))throw Error('The backup contains an invalid count record.');ids.add(r.id);}for(const[k,w]of Object.entries(d.weeks))if(!validDate(k)||weekOf(k)!==k||!w||!Number.isSafeInteger(w.total)||w.total<0||typeof w.signature!=='string')throw Error('The backup contains an invalid weekly record.');if(d.settings.goal!==undefined&&(!Number.isSafeInteger(d.settings.goal)||d.settings.goal<1))throw Error('Invalid shared Jaap target.');if(d.settings.glowTarget!==undefined&&(!Number.isSafeInteger(d.settings.glowTarget)||d.settings.glowTarget<1))throw Error('Invalid map brightness target.');if(d.settings.mapBasis!==undefined&&!['weekly','overall','to-date'].includes(d.settings.mapBasis))throw Error('Invalid map count basis.');if(d.settings.locations!==undefined){if(!d.settings.locations||typeof d.settings.locations!=='object'||Array.isArray(d.settings.locations))throw Error('Invalid map locations.');for(const v of Object.values(d.settings.locations))if(!v||!Number.isFinite(v.lat)||v.lat<-90||v.lat>90||!Number.isFinite(v.lon)||v.lon<-180||v.lon>180||!Number.isFinite(v.hue)||v.hue<0||v.hue>=360)throw Error('Invalid map coordinates or colour.');}const recordState={...d};delete recordState.logoAssets;const out=JSON.parse(JSON.stringify(recordState));out.settings={...fresh().settings,...out.settings};if(d.settings.designVersion===undefined){out.settings.theme='anniversary';out.settings.designVersion=1;}out.rows.forEach(clearSameDayReview);invalidateWeeks(out);return out;}
 function csv(rows){const q=v=>{let s=String(v??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"';};return'\ufeff'+[['Date','Member','Submitted by','WhatsApp group','Location','Count','Unit','Status','Notes','Original message'],...rows.map(r=>[r.date,r.person,r.sender,groupLabel(r.group),canonicalLocation(r.location),r.count,r.unit,r.status,r.note,r.body])].map(r=>r.map(q).join(',')).join('\r\n');}
 return{defaultBranding,validateBranding,layoutLogos,START,clean,canonical,canonicalLocation,validDate,shift,weekOf,dateLabel,parseChat,importChat,extractRow,rememberFamily,resetCounts,groupLabel,isExporterPlaceholder,validExporterName,nameReviewedExporter,included,sum,rowsForWeek,finalise,summary,invalidateWeeks,fresh,validateBackup,csv};
 });

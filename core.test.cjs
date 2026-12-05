@@ -6,7 +6,40 @@ test('daily counts are added, even when the next day is lower; older period excl
 test('same export does not duplicate counts or overwrite review decisions',()=>{let s=J.importChat(J.fresh(),sample).state;s.rows[0].status='excluded';s.rows[0].reviewed=true;const second=J.importChat(s,sample);assert.equal(second.result.added,0);assert.equal(second.result.duplicate,3);assert.equal(second.state.rows.length,3);assert.equal(second.state.rows[0].status,'excluded');});
 test('message edits reopen review instead of double-counting',()=>{const s=J.importChat(J.fresh(),sample).state;J.finalise(s,'2026-11-23');const changed=J.importChat(s,sample.replace('1,500','1,600'));assert.equal(changed.result.updated,1);assert.equal(changed.state.rows.length,3);assert.equal(changed.state.rows[0].status,'pending');assert.equal(changed.state.weeks['2026-11-23'].stale,true);assert.equal(s.weeks['2026-11-23'].stale,false);});
 test('deleted imported message is removed from included totals pending review',()=>{const s=J.importChat(J.fresh(),sample).state;const r=J.importChat(s,sample.replace('1,500 - Adelaide','This message was deleted'));assert.equal(r.state.rows[0].status,'pending');assert.equal(J.sum(r.state.rows),998);});
-test('repeated same-day sender submissions require review and remain distinct',()=>{const r=J.importChat(J.fresh(),msg(23,'9:00','A','100 - Adelaide')+'\n'+msg(23,'9:00','A','200 - Adelaide'));assert.equal(r.state.rows.length,2);assert(r.state.rows.every(x=>x.status==='pending'));assert.equal(J.sum(r.state.rows),0);const s=J.importChat(r.state,msg(23,'9:00','A','100 - Adelaide')+'\n'+msg(23,'9:00','A','200 - Adelaide')).state;assert.equal(s.rows.length,2);});
+test('separate same-day messages count once each even with identical content and minute',()=>{
+ const input=[msg(23,'9:00','Example Organizer','100 Adelaide'),msg(23,'9:00','Example Organizer','100 Adelaide'),
+  msg(23,'9:30','Example Organizer','200 Adelaide')].join('\n');
+ const first=J.importChat(J.fresh(),input).state;
+ assert.equal(first.rows.length,3);
+ assert(first.rows.every(row=>row.status==='included'));
+ assert.equal(J.sum(first.rows),400);
+ const again=J.importChat(first,input);
+ assert.equal(again.result.duplicate,3);
+ assert.equal(J.sum(again.state.rows),400);
+});
+test('loading older entries clears same-day-only flags and preserves other review decisions',()=>{
+ const input=[
+  msg(23,'9:00','Example Organizer','180 Adelaide'),
+  msg(23,'9:10','Example Organizer','220 Adelaide'),
+  msg(23,'9:20','Example Organizer','300 Adelaide (correction)'),
+  msg(23,'9:30','Example Organizer','400 Adelaide'),
+  msg(23,'9:40','You','700 Adelaide'),
+  msg(23,'9:50','Example Organizer','9 malas')
+ ].join('\n');
+ const state=J.importChat(J.fresh(),input).state;
+ const warnings=['Several submissions from this sender on the same day.','Several submissions for this participant on the same day.'];
+ state.rows.slice(0,2).forEach((row,index)=>{row.status='pending';row.warnings.push(warnings[index]);});
+ state.rows.slice(2).forEach(row=>row.warnings.push(warnings[1]));
+ state.rows[3].status='excluded';
+ state.rows[3].reviewed=true;
+ for(const refreshed of [J.validateBackup(state),J.importChat(state,input).state]){
+  assert.deepEqual(refreshed.rows.map(row=>row.status),['included','included','pending','excluded','pending','pending']);
+  assert.equal(J.sum(refreshed.rows),400);
+  assert(refreshed.rows.every(row=>row.warnings.every(warning=>!warnings.includes(warning))));
+  assert(refreshed.rows[2].warnings.length>0);
+ }
+ assert.equal(state.rows[0].status,'pending');
+});
 test('later city clarification resolves missing location without creating a count',()=>{const r=J.importChat(J.fresh(),msg(26,'9:00','A','580')+'\n'+msg(26,'9:10','A','Shanghai'));assert.equal(r.state.rows.length,1);assert.equal(r.state.rows[0].location,'Shanghai');assert.equal(J.sum(r.state.rows),580);});
 test('city is attached to the submission, not inherited from an earlier day',()=>{const r=J.importChat(J.fresh(),msg(26,'9:00','A','580 - Shanghai')+'\n'+msg(28,'9:10','A','540 - Maitland'));assert.deepEqual(r.state.rows.map(x=>x.location),['Shanghai','Maitland']);});
 test('malas and future daily pledges are never automatically added',()=>{const r=J.importChat(J.fresh(),msg(23,'9:00','A','5 mala')+'\n'+msg(23,'9:10','B','Now every day 5 extra mala'));assert.equal(r.state.rows.length,1);assert.equal(r.state.rows[0].unit,'mala');assert.equal(r.state.rows[0].status,'pending');assert.equal(J.sum(r.state.rows),0);});
@@ -43,15 +76,15 @@ test('reviewed family alias and location are reused only for its submitter',()=>
  const next=J.importChat(restored,input).state;
  assert.deepEqual(next.rows.slice(1).map(r=>[r.person,r.location]),[['Test Relative Full Name','Adelaide'],['Test Relative',''],['Test Relative Full Name','Perth']]);
 });
-test('family entries group by participant, preserving separate same-day contributions',()=>{
+test('family entries accept repeated contributions from the same participant',()=>{
  const input=[
   msg(23,'9:00','A','108 Adelaide\nFather 108 Adelaide'),
   msg(23,'9:01','A','Father 250 Adelaide'),
   msg(23,'9:02','B','Father 250 Adelaide')
  ].join('\n');
  const {state}=J.importChat(J.fresh(),input);
- assert.deepEqual(state.rows.map(r=>r.status),['included','pending','pending','included']);
- assert.equal(J.sum(state.rows),358);
+ assert.deepEqual(state.rows.map(r=>r.status),['included','included','included','included']);
+ assert.equal(J.sum(state.rows),716);
 });
 test('reimporting an existing reviewed multi-count message preserves the legacy record',()=>{
  const input=msg(23,'9:00','A','108 Adelaide\nFather 108 Adelaide');
