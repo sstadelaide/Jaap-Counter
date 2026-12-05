@@ -223,7 +223,18 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
  }
  x.restore();text(data.basis==='weekly'?'THIS WEEK’S COUNTS BY LOCATION':data.basis==='to-date'?'ALL WEEKS BY LOCATION':'OVERALL COUNTS BY LOCATION',85,946,17,gold,'left','Segoe UI',650,'600');
  const grad=x.createLinearGradient(900,930,1060,930);grad.addColorStop(0,'hsl(151,75%,30%)');grad.addColorStop(1,'hsl(151,85%,73%)');box(900,931,160,9,grad,4);text('Full glow at '+fmt(target),1080,946,17,muted,'left','Segoe UI',220);
- const notes=[];if(!final){notes.push('DRAFT');if(s.pending)notes.push(s.pending+' entries to review');if(s.unfinished)notes.push('Earlier weeks incomplete');const latest=data.basis==='to-date'?data.latest:s.rows.reduce((a,r)=>!a||r.date>a?r.date:a,null);if(latest)notes.push('Received through '+J.dateLabel(latest));}else notes.push('Finalised weekly record');if(data.unmapped.length)notes.push(data.unmapped.length+' awaiting map '+(data.unmapped.length===1?'pin':'pins'));if(data.unassigned)notes.push(fmt(data.unassigned)+' without a location');if(data.opening)notes.push('Opening balance '+fmt(data.opening)+' has no location allocation');text(notes.join(' · '),740,986,17,muted,'center','Segoe UI',1100);text(state.settings.footer,740,1037,29,fg,'center','Georgia',1100);text('Made with Natural Earth',85,1055,10,muted,'left','Segoe UI',200);
+ if(!final){
+  const notes=['DRAFT'];
+  if(s.pending)notes.push(s.pending+' entries to review');
+  if(s.unfinished)notes.push('Earlier weeks incomplete');
+  const latest=data.basis==='to-date'?data.latest:s.rows.reduce((a,r)=>!a||r.date>a?r.date:a,null);
+  if(latest)notes.push('Received through '+J.dateLabel(latest));
+  if(data.unmapped.length)notes.push(data.unmapped.length+' awaiting map '+(data.unmapped.length===1?'pin':'pins'));
+  if(data.unassigned)notes.push(fmt(data.unassigned)+' without a location');
+  if(data.opening)notes.push('Opening balance '+fmt(data.opening)+' has no location allocation');
+  text(notes.join(' · '),740,986,17,muted,'center','Segoe UI',1100);
+ }
+ text(state.settings.footer,740,1037,29,fg,'center','Georgia',1100);text('Made with Natural Earth',85,1055,10,muted,'left','Segoe UI',200);
  return {...data,cityLayout};
 }
 function hueToHex(h){const s=.75,l=.55,a=s*Math.min(l,1-l),f=n=>{const k=(n+h/30)%12;return Math.round(255*(l-a*Math.max(-1,Math.min(k-3,9-k,1)))).toString(16).padStart(2,'0');};return'#'+f(0)+f(8)+f(4);}
