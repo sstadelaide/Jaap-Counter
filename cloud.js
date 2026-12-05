@@ -61,6 +61,21 @@ class Client {
     const session = await response.json();
     return {...session, expires_at: session.expires_at || Date.now() / 1000 + session.expires_in};
   }
+  async signInWithPassword(email,password) {
+    this.setSession(await this.token('password', {email,password}));
+  }
+  async updatePassword(password,currentPassword) {
+    const response=await this.request('/auth/v1/user',{
+      method:'PUT',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({
+        password,
+        ...(currentPassword ? {current_password:currentPassword} : {})
+      })
+    });
+    const user=await response.json();
+    this.setSession({...this.session,user});
+  }
   async emailSignIn(email) {
     const values = crypto.getRandomValues(new Uint8Array(32));
     const verifier = Array.from(values, value => value.toString(16).padStart(2, '0')).join('');

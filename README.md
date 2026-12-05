@@ -6,7 +6,7 @@ The app reads WhatsApp count exports, keeps daily and weekly totals, and exports
 
 1. Create **Jaap-Counter** in GitHub and enable **Settings → Pages → GitHub Actions**. GitHub Pages serves the app and its supplied poster artwork publicly. Organiser records and custom uploads require sign-in.
 2. Create **Jaap-Counter** in Supabase. Run the SQL in `supabase/migrations/202611280001_jaap_counter.sql` once in its SQL editor or through the Supabase CLI.
-3. In Supabase Authentication, create the organiser accounts and disable public sign-ups. Add each organiser's Auth user UUID to `public.jaap_organisers`. Set the Site URL and allowed redirect in Authentication → URL Configuration to the published Pages address including its trailing slash. The app uses sign-in links. Create the organiser Auth account and allowlist its UUID before requesting a link. Configure custom SMTP for recipients outside the Supabase project team. For SQL Editor setup, replace the placeholder below with the Auth UUID.
+3. In Supabase Authentication, create the organiser accounts and disable public sign-ups. Add each organiser's Auth user UUID to `public.jaap_organisers`. Set the Site URL and allowed redirect in Authentication → URL Configuration to the published Pages address including its trailing slash. Organisers sign in with email and password through Supabase Auth. Existing passwordless organisers can open a setup link once, then use **Settings & backup → Set or change password**. Configure custom SMTP if setup links need to reach recipients outside the Supabase project team. For SQL Editor setup, replace the placeholder below with the Auth UUID.
    ```sql
    insert into public.jaap_organisers (user_id)
    values ('00000000-0000-0000-0000-000000000000');

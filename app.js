@@ -73,17 +73,70 @@ async function startCloud() {
   const form = $('cloud-signin');
   try { cloud = new window.JaapCloud.Client(window.JaapCloudConfig); }
   catch (error) { form.hidden = true; lockCloud(error.message); return; }
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    $('cloud-auth-error').textContent = '';
-    $('cloud-enter').disabled = true;
+  function setAuthBusy(busy) {
+    $('cloud-enter').disabled=$('cloud-setup-link').disabled=busy;
+  }
+  async function authenticate(useEmail) {
+    $('cloud-auth-error').textContent='';
+    $('cloud-auth-status').textContent='';
+    setAuthBusy(true);
     try {
-      await cloud.emailSignIn(form.elements.email.value.trim());
-      $('cloud-auth-status').textContent = 'Check your email and open the link in this browser.';
-    } catch (error) {
-      await cloud.signOut().catch(() => {});
-      lockCloud(error.message);
-    } finally { $('cloud-enter').disabled = false; }
+      const email=form.elements.email.value.trim();
+      if(useEmail) {
+        await cloud.emailSignIn(email);
+        $('cloud-auth-status').textContent='Open the setup link in this browser. Then go to Settings & backup to set your password.';
+      } else {
+        await cloud.signInWithPassword(email,form.elements.password.value);
+        await openCloud();
+      }
+    } catch(error) {
+      await cloud.signOut().catch(()=>{});
+      lockCloud(error.code==='invalid_credentials' ? 'Email or password is incorrect.' : error.message);
+    } finally {
+      form.elements.password.value='';
+      setAuthBusy(false);
+    }
+  }
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    authenticate(false);
+  });
+  $('cloud-setup-link').addEventListener('click',()=>{
+    if(form.elements.email.reportValidity()) authenticate(true);
+  });
+  const passwordDialog=$('cloud-password-dialog'),passwordForm=$('cloud-password-form');
+  function clearPasswordForm() {
+    passwordForm.reset();
+    $('cloud-password-error').textContent='';
+  }
+  $('cloud-password').addEventListener('click',()=>{
+    clearPasswordForm();
+    passwordDialog.showModal();
+  });
+  $('cloud-password-cancel').addEventListener('click',()=>passwordDialog.close());
+  passwordDialog.addEventListener('close',clearPasswordForm);
+  passwordForm.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const errorLabel=$('cloud-password-error'),button=$('cloud-password-save');
+    const {newPassword,confirmPassword,currentPassword}=passwordForm.elements;
+    errorLabel.textContent='';
+    if(newPassword.value!==confirmPassword.value) {
+      errorLabel.textContent='The passwords must match.';
+      return;
+    }
+    if(new TextEncoder().encode(newPassword.value).length>72) {
+      errorLabel.textContent='Use a shorter password. Supabase accepts up to 72 bytes.';
+      return;
+    }
+    button.disabled=true;
+    try {
+      await cloud.updatePassword(newPassword.value,currentPassword.value);
+      passwordDialog.close();
+      notice('Password saved. You can now sign in with your email and password.');
+    } catch(error) {
+      errorLabel.textContent=error.code==='reauthentication_needed' ?
+        'Sign in again before changing your password.' : error.message;
+    } finally { button.disabled=false; }
   });
   $('cloud-reload').addEventListener('click', async () => {
     if (cloudSaving) return;
@@ -121,10 +174,10 @@ async function startCloud() {
     if (cloudDirty || cloudSaving) { event.preventDefault(); event.returnValue = ''; }
   });
   lockCloud();
-  $('cloud-enter').disabled = true;
+  setAuthBusy(true);
   try { if (await cloud.resume()) await openCloud(); }
   catch (error) { await cloud.signOut().catch(() => {}); lockCloud(error.message); }
-  finally { $('cloud-enter').disabled = false; }
+  finally { setAuthBusy(false); }
 }
 
 try{const saved=hosted?null:localStorage.getItem(KEY);if(saved)state=J.validateBackup(JSON.parse(saved));}catch(e){storageError='Saved records could not be loaded. Restore a backup before importing more files. '+e.message;}
@@ -164,8 +217,101 @@ function renderMapLocations(){
  const data=window.JaapMap.buildData(state,week),all=[...data.locations,...data.unmapped].sort((a,b)=>a.name.localeCompare(b.name));
  $('map-location-fields').innerHTML=all.map((l,i)=>'<div class="map-location-row" data-location="'+esc(encodeURIComponent(l.name))+'"><strong>'+esc(l.name)+(Number.isFinite(l.lat)?'':'<small class="error">Needs a map pin</small>')+'</strong><label>Latitude<input data-coordinate="lat" type="number" min="-90" max="90" step="any" value="'+(l.lat??'')+'" placeholder="e.g. -34.93" required></label><label>Longitude<input data-coordinate="lon" type="number" min="-180" max="180" step="any" value="'+(l.lon??'')+'" placeholder="e.g. 138.60" required></label><label>Colour<input data-coordinate="color" type="color" value="'+window.JaapMap.hueToHex(l.hue)+'"></label></div>').join('')||'<p class="muted">Import and include location counts to manage their pins here.</p>';
 }
+const posterCanvas=$('poster');
+let labelEditing=false,labelDrag=null,posterMap=null;
+let pendingLabelFrame=0;
+function paintPoster(positions) {
+ const theme=state.settings.theme;
+ posterMap=window.JaapMap.draw(posterCanvas,state,week,logos.watermark(),positions);
+ logos.draw(posterCanvas,theme);
+ return posterMap;
+}
+function labelEditingControls() {
+ const available=!!posterMap?.cityLayout.labels.length;
+ $('move-poster-labels').disabled=!available;
+ $('move-poster-labels').setAttribute('aria-pressed',String(labelEditing&&available));
+ $('reset-poster-labels').disabled=!Object.keys(state.settings.posterLabels || {}).length;
+ posterCanvas.classList.toggle('moving-labels',labelEditing&&available);
+ $('poster-label-help').textContent=posterMap?.cityLayout.key ?
+  'The city key is in use for this crowded map.' :
+  labelEditing&&available ? 'Drag a city label. Its pin stays in place.' :
+  'Turn on Move labels, then drag a city label.';
+}
+function posterCoordinates(event) {
+ const rect=posterCanvas.getBoundingClientRect();
+ return {x:(event.clientX-rect.left)*1920/rect.width,y:(event.clientY-rect.top)*1080/rect.height};
+}
+function previewLabelMove(point) {
+ if(!labelDrag || labelDrag.originalState!==state || labelDrag.week!==week) return;
+ const labelPosition={x:point.x-labelDrag.dx,y:point.y-labelDrag.dy};
+ const proposed={...labelDrag.saved,[labelDrag.name]:labelPosition};
+ const result=window.JaapMap.layoutCities(labelDrag.data,proposed);
+ const moved=result.labels.find(item=>item.l.name===labelDrag.name);
+ if(!moved?.manual || labelDrag.manual.some(name=>!result.labels.some(item=>item.l.name===name&&item.manual))) return;
+ const position={x:Math.round(moved.r.x),y:Math.round(moved.r.y)};
+ labelDrag.preview={...labelDrag.saved,[labelDrag.name]:position};
+ paintPoster(labelDrag.preview);
+}
+function stopLabelDrag(complete) {
+ if(!labelDrag)return;
+ const drag=labelDrag;
+ labelDrag=null;
+ cancelAnimationFrame(pendingLabelFrame);
+ pendingLabelFrame=0;
+ if(posterCanvas.hasPointerCapture(drag.id))posterCanvas.releasePointerCapture(drag.id);
+ posterCanvas.classList.remove('dragging-label');
+ if(complete && drag.preview && drag.originalState===state && drag.week===week) {
+  state.settings.posterLabels=drag.preview;
+  if(!save()) state.settings.posterLabels=drag.saved;
+ }
+ paintPoster();
+ labelEditingControls();
+}
+$('move-poster-labels').addEventListener('click',()=>{
+ stopLabelDrag(false);
+ labelEditing=!labelEditing;
+ labelEditingControls();
+});
+$('reset-poster-labels').addEventListener('click',()=>{
+ stopLabelDrag(false);
+ const saved=state.settings.posterLabels;
+ state.settings.posterLabels={};
+ if(!save())state.settings.posterLabels=saved;
+ paintPoster();
+ labelEditingControls();
+});
+posterCanvas.addEventListener('pointerdown',event=>{
+ if(!labelEditing||labelDrag||!event.isPrimary||event.button!==0)return;
+ const point=posterCoordinates(event);
+ const label=posterMap?.cityLayout.labels.find(({r})=>point.x>=r.x&&point.x<=r.x+r.w&&point.y>=r.y&&point.y<=r.y+r.h);
+ if(!label)return;
+ labelDrag={id:event.pointerId,name:label.l.name,dx:point.x-label.r.x,dy:point.y-label.r.y,origin:point,
+  saved:state.settings.posterLabels||{},data:posterMap,originalState:state,week,
+  manual:posterMap.cityLayout.labels.filter(item=>item.manual&&item!==label).map(item=>item.l.name)};
+ posterCanvas.setPointerCapture(event.pointerId);
+ posterCanvas.classList.add('dragging-label');
+ event.preventDefault();
+});
+posterCanvas.addEventListener('pointermove',event=>{
+ if(labelDrag?.id!==event.pointerId)return;
+ const point=posterCoordinates(event);
+ cancelAnimationFrame(pendingLabelFrame);
+ pendingLabelFrame=requestAnimationFrame(()=>previewLabelMove(point));
+});
+posterCanvas.addEventListener('pointerup',event=>{
+ if(labelDrag?.id!==event.pointerId)return;
+ const point=posterCoordinates(event);
+ if(Math.hypot(point.x-labelDrag.origin.x,point.y-labelDrag.origin.y)>3)previewLabelMove(point);
+ stopLabelDrag(true);
+});
+for(const type of ['pointercancel','lostpointercapture']) posterCanvas.addEventListener(type,event=>{
+ if(labelDrag?.id===event.pointerId)stopLabelDrag(false);
+});
+window.addEventListener('keydown',event=>{
+ if(event.key==='Escape')stopLabelDrag(false);
+});
 function renderPoster(s=J.summary(state,week)){
- const theme=state.settings.theme,data=window.JaapMap.draw($('poster'),state,week,logos.watermark()),final=s.final&&!s.unfinished&&!data.unmapped.length;logos.draw($('poster'),theme);logos.paintHeader();
+ const theme=state.settings.theme,data=paintPoster(labelDrag?.preview),final=s.final&&!s.unfinished&&!data.unmapped.length;logos.paintHeader();labelEditingControls();
  $('poster-status').textContent=final?'Finalised world map':'Draft world map';
  $('poster-warning').textContent=data.unmapped.length?'Add coordinates under Map locations & colours for: '+data.unmapped.map(l=>l.name).join(', ')+'.':s.pending?s.pending+' flagged entries are excluded from this preview. Review them before finalising.':s.unfinished?'Finalise the earlier reporting weeks to include them in the overall total.':data.unassigned?fmt(data.unassigned)+' counts are included in the total while their map locations are unassigned.':final?'Ready to share. Pin colours stay consistent; each glow brightens with its count.':'Finalise the week when all daily counts have been received. Draft downloads are clearly marked.';
  $('finalise-tag').textContent=final?'FINALISED':s.stale?'CHANGES TO REVIEW':'DRAFT';

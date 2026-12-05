@@ -48,38 +48,59 @@ function nearest(points,target,available) {
  }
  return best;
 }
-function calloutLayout(plotted) {
- const {w,h}=calloutSize;
- const edges={left:78,top:274,right:1842,bottom:893};
- const offsets=[[35,-100],[-260,-100],[35,30],[-260,30],[60,-190],[-280,-190],[60,115],[-280,115],[15,-275],[-240,-275]];
- const occupied=plotted.map(({p})=>({x:p.x-17,y:p.y-17,w:34,h:34}));
- const slots=gridPoints(edges.left,edges.top,edges.right-w,edges.bottom-h,w+12,h+12);
- const labels=[];
- for(const item of plotted) {
-  const {p,l}=item;
-  const nearby=offsets.map(([dx,dy])=>({x:p.x+dx,y:p.y+dy}));
-  if(l.label) nearby.unshift({x:l.label[0],y:l.label[1]});
-  const available=point=>{
-   const candidate={...point,w,h};
-   return !occupied.some(rect=>overlaps(candidate,rect,8));
-  };
-  const point=nearby.map(({x,y})=>({x:clamp(x,edges.left,edges.right-w),y:clamp(y,edges.top,edges.bottom-h)}))
-   .find(available) || nearest(slots,{x:p.x-w/2,y:p.y-h/2},available);
-  if(!point) return null;
-  const r={...point,w,h};
+const calloutEdges = {left:78,top:274,right:1842,bottom:893};
+function labelRectangle(point,size){
+ const {left,top,right,bottom}=calloutEdges;
+ return {x:clamp(point.x,left,right-size.w),y:clamp(point.y,top,bottom-size.h),...size};
+}
+function calloutLayout(plotted,size,positions){
+ const {w,h}=size,{left,top,right,bottom}=calloutEdges;
+ const offsets=[[35,-h-24],[-w-35,-h-24],[35,30],[-w-35,30],[60,-2*h-38],[-w-55,-2*h-38],[60,h+39],[-w-55,h+39],[15,-3*h-47],[-w-15,-3*h-47]];
+ const occupied=plotted.filter(item=>item.p).map(({p})=>({x:p.x-17,y:p.y-17,w:34,h:34}));
+ const slots=gridPoints(left,top,right-w,bottom-h,w+12,h+12);
+ const reserved=new Map();
+ const free=rect=>!occupied.some(other=>overlaps(rect,other,8));
+ for(const {l} of plotted){
+  const point=Object.hasOwn(positions,l.name) ? positions[l.name] : null;
+  if(!point) continue;
+  const r=labelRectangle(point,size);
+  if(!free(r)) continue;
   occupied.push(r);
-  labels.push({...item,r});
+  reserved.set(l.name,r);
+ }
+ const labels=[];
+ for(const item of plotted){
+  const {p,l}=item;
+  if(reserved.has(l.name)){
+   labels.push({...item,r:reserved.get(l.name),manual:true});
+   continue;
+  }
+  const nearby=p ? offsets.map(([dx,dy])=>({x:p.x+dx,y:p.y+dy})) : [];
+  if(p && l.label) nearby.unshift({x:l.label[0],y:l.label[1]});
+  const anchor=p ? {x:p.x-w/2,y:p.y-h/2} : {x:left,y:bottom-h};
+  const candidate=nearby.map(point=>labelRectangle(point,size)).find(free) ||
+   nearest(slots,anchor,point=>free({...point,w,h}));
+  if(!candidate) return null;
+  const r={...candidate,w,h};
+  occupied.push(r);
+  labels.push({...item,r,manual:false});
  }
  return labels;
 }
 
-function layoutCities(data) {
+function layoutCities(data,positions={}){
  const plotted=data.locations.map(l=>{
   const p=project(l.lon,l.lat);
   return {l,p:{x:p.x,y:clamp(p.y,275,892)}};
  });
- const labels=!data.unmapped.length && plotted.length<=49 ? calloutLayout(plotted) : null;
- if(labels) return {labels,key:null};
+ const cities=[...plotted,...data.unmapped.map(l=>({l,p:null}))];
+ for(const size of [calloutSize,{w:174,h:59},{w:138,h:48}]){
+  const capacity=Math.floor((calloutEdges.right-calloutEdges.left+12)/(size.w+12))*
+   Math.floor((calloutEdges.bottom-calloutEdges.top+12)/(size.h+12));
+  if(cities.length>capacity) continue;
+  const labels=calloutLayout(cities,size,positions);
+  if(labels) return {labels,key:null};
+ }
  const n=plotted.length+data.unmapped.length;
  const columns=Math.max(1,n<=22 ? 1 : Math.ceil(Math.sqrt(n/7)));
  const rows=Math.ceil(n/columns);
@@ -89,7 +110,7 @@ function layoutCities(data) {
  const spacing=badgeSize+4;
  const spots=gridPoints(91,293,1059,879,spacing,spacing);
  const used=new Set();
- const entries=[...plotted,...data.unmapped.map(l=>({l,p:null}))].map((item,index)=>{
+ const entries=cities.map((item,index)=>{
   const p=item.p && {x:keyMapOffset.x+item.p.x*keyMapScale,y:keyMapOffset.y+item.p.y*keyMapScale};
   const marker=p && nearest(spots,p,point=>!used.has(point));
   if(marker) used.add(marker);
@@ -99,10 +120,10 @@ function layoutCities(data) {
  });
  return {labels:[],key:{entries,rowHeight,columnWidth,badgeSize}};
 }
-function draw(canvas,state,week,watermark){
+function draw(canvas,state,week,watermark,positions=state.settings.posterLabels || {}){
  const x=canvas.getContext('2d'),s=J.summary(state,week),data=buildData(state,week),anniversary=state.settings.theme==='anniversary',night=state.settings.theme==='night',target=state.settings.glowTarget||100000,final=s.final&&!s.unfinished&&!data.unmapped.length,fmt=n=>new Intl.NumberFormat('en-AU').format(n);
  const bg=anniversary?'#fff2e3':night?'#101b2a':'#fff6e9',fg=anniversary?'#5d0010':night?'#f7ead3':'#632f25',muted=anniversary?'#8b5c53':night?'#a5b6c8':'#8b6d56',gold=anniversary?'#996a32':'#d8ab62',mapBg=anniversary?'#f7e5d0':night?'#122235':'#eee9dd',land=anniversary?'#d1b397':night?'#293e50':'#d4d6c6',border=anniversary?'#9c6d5266':night?'#526b7955':'#a1ac9b80';
- const cityLayout=layoutCities(data);
+ const cityLayout=layoutCities(data,positions);
  const pixelScale=canvas.width/1920;x.setTransform(pixelScale,0,0,canvas.height/1080,0,0);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';x.clearRect(0,0,1920,1080);x.fillStyle=bg;x.fillRect(0,0,1920,1080);
  function text(t,px,py,size=24,color=fg,align='left',font='Segoe UI',max=1700,weight='400'){x.textAlign=align;x.fillStyle=color;do{x.font=weight+' '+size+'px '+font;if(x.measureText(t).width<=max||size<=10)break;size--;}while(true);x.fillText(t,px,py);}
  function fitLine(t,px,py,size,color,max,align='left',weight='500'){
@@ -126,7 +147,7 @@ function draw(canvas,state,week,watermark){
  if(watermark?.image&&state.settings.backgroundEnabled!==false){const image=watermark.image,opacity=state.settings.backgroundOpacity??.18;x.save();x.globalAlpha=opacity;x.globalCompositeOperation=night?'soft-light':'source-over';if(watermark.source==='mahamantra'){const b=watermark.bounds||{x:0,y:0,width:image.naturalWidth,height:image.naturalHeight},scale=Math.min(1712/b.width,571/b.height),w=b.width*scale,h=b.height*scale;x.drawImage(image,b.x,b.y,b.width,b.height,960-w/2,583.5-h/2,w,h);}else{const scale=Math.max(1792/image.naturalWidth,651/image.naturalHeight),w=image.naturalWidth*scale,h=image.naturalHeight*scale;x.drawImage(image,960-w/2,583.5-h/2,w,h);}x.restore();}
  for(const[t,lon,lat]of[['NORTH AMERICA',-112,43],['SOUTH AMERICA',-62,-16],['EUROPE',19,54],['AFRICA',17,5],['ASIA',90,57],['OCEANIA',139,-22]]){const p=project(lon,lat);text(t,p.x,p.y,14,anniversary?'#8c5f5366':night?'#7893a16b':'#6f80767a','center','Segoe UI',270,'600');}
  x.restore();
- const markers=cityLayout.key?.entries.filter(item=>item.p) || cityLayout.labels;
+ const markers=(cityLayout.key?.entries || cityLayout.labels).filter(item=>item.p);
  const cityColour=(location,t)=>'hsl('+location.hue+',82%,'+(night?46+25*t:36+20*t)+'%)';
  for(const {l,p} of markers) {
   const t=intensity(l.count,target),radius=(25+40*t)*(cityLayout.key ? .64 : 1);
@@ -168,19 +189,23 @@ function draw(canvas,state,week,watermark){
    fitLine(l.name,left,valueY,size,fg,Math.max(1,right-left-countWidth-8));
    fitLine(fmt(l.count),right,valueY,size,fg,countWidth,'right','600');
   }
- }else for(const {l,r} of cityLayout.labels) {
-  const strength=intensity(l.count,target),color=cityColour(l,strength);
-  x.shadowColor=color;x.shadowBlur=(4+16*strength)*pixelScale;
-  box(r.x,r.y,r.w,r.h,night?'#142334f0':'#fffaf0f5',9);
-  x.shadowBlur=0;x.strokeStyle=color;x.lineWidth=1.1;x.beginPath();x.roundRect(r.x,r.y,r.w,r.h,9);x.stroke();
-  box(r.x,r.y+12,4,r.h-24,color,2);
-  fitLine(l.name,r.x+16,r.y+27,20,fg,r.w-30);
-  fitLine(fmt(l.count),r.x+16,r.y+62,32,anniversary?'hsl('+l.hue+',72%,27%)':color,r.w-30,'left','600');
+ }else for(const {l,r,p} of cityLayout.labels) {
+  const strength=intensity(l.count,target),color=p?cityColour(l,strength):muted;
+  const scale=r.h/calloutSize.h,padding=Math.round(16*scale);
+  x.shadowColor=color;x.shadowBlur=(4+16*strength)*pixelScale*scale;
+  box(r.x,r.y,r.w,r.h,night?'#142334f0':'#fffaf0f5',9*scale);
+  x.shadowBlur=0;x.strokeStyle=color;x.lineWidth=1.1;
+  if(!p) x.setLineDash([4,3]);
+  x.beginPath();x.roundRect(r.x,r.y,r.w,r.h,9*scale);x.stroke();x.setLineDash([]);
+  box(r.x,r.y+12*scale,4*scale,r.h-24*scale,color,2);
+  fitLine(l.name,r.x+padding,r.y+27*scale,20*scale,fg,r.w-padding*2);
+  const valueColour=p&&anniversary?'hsl('+l.hue+',72%,27%)':color;
+  fitLine(fmt(l.count),r.x+padding,r.y+62*scale,32*scale,valueColour,r.w-padding*2,'left','600');
  }
  x.restore();text(data.basis==='overall'?'OVERALL COUNTS BY LOCATION':'THIS WEEK’S COUNTS BY LOCATION',85,946,17,gold,'left','Segoe UI',650,'600');
  const grad=x.createLinearGradient(900,930,1060,930);grad.addColorStop(0,'hsl(151,75%,30%)');grad.addColorStop(1,'hsl(151,85%,73%)');box(900,931,160,9,grad,4);text('Full glow at '+fmt(target),1080,946,17,muted,'left','Segoe UI',220);
  const notes=[];if(!final){notes.push('DRAFT');if(s.pending)notes.push(s.pending+' entries to review');if(s.unfinished)notes.push('Earlier weeks incomplete');const latest=s.rows.length?s.rows.reduce((a,r)=>r.date>a?r.date:a,week):week;notes.push('Received through '+J.dateLabel(latest));}else notes.push('Finalised weekly record');if(data.unmapped.length)notes.push(data.unmapped.length+' awaiting map '+(data.unmapped.length===1?'pin':'pins'));if(data.unassigned)notes.push(fmt(data.unassigned)+' without a location');if(data.opening)notes.push('Opening balance '+fmt(data.opening)+' has no location allocation');text(notes.join(' · '),740,986,17,muted,'center','Segoe UI',1100);text(state.settings.footer,740,1037,29,fg,'center','Georgia',1100);text('Made with Natural Earth',85,1055,10,muted,'left','Segoe UI',200);
- return data;
+ return {...data,cityLayout};
 }
 function hueToHex(h){const s=.75,l=.55,a=s*Math.min(l,1-l),f=n=>{const k=(n+h/30)%12;return Math.round(255*(l-a*Math.max(-1,Math.min(k-3,9-k,1)))).toString(16).padStart(2,'0');};return'#'+f(0)+f(8)+f(4);}
 function hexToHue(hex){const rgb=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255),max=Math.max(...rgb),min=Math.min(...rgb),d=max-min;if(!d)return 0;let h=max===rgb[0]?(rgb[1]-rgb[2])/d:max===rgb[1]?2+(rgb[2]-rgb[0])/d:4+(rgb[0]-rgb[1])/d;return(h*60+360)%360;}

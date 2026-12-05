@@ -204,15 +204,34 @@ test('city labels avoid other labels and pins on a clustered poster map',()=>{
  }
 });
 test('the crowded city key has a separate slot for every detected location',()=>{
- const locations=Array.from({length:90},(_,i)=>({name:'Sample city '+i,count:100+i,lat:-32,lon:151,hue:i}));
+ const locations=Array.from({length:140},(_,i)=>({name:'Sample city '+i,count:100+i,lat:-32,lon:151,hue:i%360}));
  const noPin={name:'Location awaiting coordinates',count:100,hue:220};
  const {labels,key}=M.layoutCities({locations,unmapped:[noPin]});
  assert.equal(labels.length,0);
- assert.equal(key.entries.length,91);
- assert.equal(new Set(key.entries.map(item=>item.x+','+item.y)).size,91);
- assert.equal(new Set(key.entries.filter(item=>item.marker).map(item=>item.marker.x+','+item.marker.y)).size,90);
+ assert.equal(key.entries.length,141);
+ assert.equal(new Set(key.entries.map(item=>item.x+','+item.y)).size,141);
+ assert.equal(new Set(key.entries.filter(item=>item.marker).map(item=>item.marker.x+','+item.marker.y)).size,140);
  assert(key.entries.every(item=>item.x+key.columnWidth<=1840 && item.y+key.rowHeight<=893));
  assert.equal(key.entries.at(-1).l,noPin);
  assert.equal(key.entries.at(-1).number,null);
  assert.equal(key.entries.at(-1).marker,null);
+});
+
+test('full-width city labels keep a manually moved card and its geographic pin',()=>{
+ const locations=['Sydney','Maitland','Canberra'].map(name=>({name,count:1000,...M.resolve(name)}));
+ const unmapped=[{name:'Sample location awaiting coordinates',count:120,hue:212}];
+ const original=M.layoutCities({locations,unmapped});
+ const sydney=original.labels.find(item=>item.l.name==='Sydney');
+ const positions={Sydney:{x:230,y:420}};
+ const report=M.layoutCities({locations,unmapped},positions);
+ const moved=report.labels.find(item=>item.l.name==='Sydney');
+ assert.equal(report.key,null);
+ assert.deepEqual(moved.p,sydney.p);
+ assert.equal(moved.r.x,230);
+ assert.equal(moved.r.y,420);
+ assert.equal(moved.manual,true);
+ assert.equal(report.labels.find(item=>item.l===unmapped[0]).p,null);
+ const settings=J.fresh();
+ settings.settings.posterLabels=positions;
+ assert.deepEqual(J.validateBackup(settings).settings.posterLabels,positions);
 });
