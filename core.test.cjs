@@ -321,3 +321,53 @@ test('counts-only location labels use smaller cards with the same pins',()=>{
  assert.deepEqual(compact.labels.map(item=>item.p),normal.labels.map(item=>item.p));
  assert.equal(J.validateBackup(state).settings.showLocationNames,false);
 });
+
+test('named family counts import individually when their subtotal matches',()=>{
+ const details='132 Adelaide\nSample Parent One - 217 - Nairobi\nSample Parent Two - 322 - Mumbai\nTotal count - 671';
+ const input=msg(23,'8:10','Example Sender',details);
+ const imported=J.importChat(J.fresh(),input).state;
+ assert.deepEqual(imported.rows.map(row=>[row.person,row.location,row.count,row.status]),[
+  ['Example Sender','Adelaide',132,'included'],['Sample Parent One','Nairobi',217,'included'],['Sample Parent Two','Mumbai',322,'included']
+ ]);
+ assert.equal(J.sum(imported.rows),671);
+ const state=J.fresh();
+ state.rows=[J.extractRow(J.parseChat(input).messages[0])];
+ assert.equal(state.rows[0].status,'pending');
+ const reimport=J.importChat(state,input);
+ assert.equal(reimport.result.updated,1);
+ assert.equal(J.sum(reimport.state.rows),671);
+ assert.equal(J.importChat(reimport.state,input).result.duplicate,3);
+});
+test('a conflicting family subtotal flags the individual entries for review',()=>{
+ const input=msg(23,'8:10','Example Sender','Sample Parent One - 217 - Nairobi\nSample Parent Two - 322 - Mumbai\n600 total');
+ const state=J.importChat(J.fresh(),input).state;
+ assert.deepEqual(state.rows.map(row=>[row.count,row.status]),[[217,'pending'],[322,'pending']]);
+ assert(state.rows.every(row=>row.warnings.some(warning=>warning.includes('listed counts do not match'))));
+ assert.equal(J.sum(state.rows),0);
+});
+test('one shared family total is held until confirmed individual counts are entered',()=>{
+ const bodies=['Example Parent One and Example Parent Two - 517 - Adelaide',
+  'Example Parent One\nExample Parent Two\nTotal 517 - Adelaide','517 Adelaide (Mum and Dad)'];
+ for(const body of bodies){
+  const input=msg(23,'8:10','Example Sender',body);
+  const state=J.importChat(J.fresh(),input).state;
+  const [row]=state.rows;
+  assert.equal(state.rows.length,1);
+  assert.equal(row.count,517);
+  assert.equal(row.status,'pending');
+  assert.equal(row.splitRequired,true);
+  assert.throws(()=>J.splitFamilyEntry(state,row,'Example Parent One - 210 - Adelaide\nExample Parent Two - 310 - Nairobi'),/add up/);
+  J.splitFamilyEntry(state,row,'Example Parent One - 210 - Adelaide\nExample Parent Two - 307 - Nairobi');
+  assert.deepEqual(state.rows.map(entry=>[entry.person,entry.sender,entry.location,entry.count]),[
+   ['Example Parent One','Example Sender','Adelaide',210],['Example Parent Two','Example Sender','Nairobi',307]
+  ]);
+  assert.equal(J.sum(state.rows),517);
+  assert.equal(J.importChat(state,input).result.duplicate,2);
+ }
+});
+
+test('a shared location on a matching family subtotal fills unlabelled locations',()=>{
+ const input=msg(23,'8:10','Example Sender','Sample Person One 170\nSample Person Two 340\nTotal 510 - ADL');
+ const state=J.importChat(J.fresh(),input).state;
+ assert.deepEqual(state.rows.map(row=>[row.count,row.location,row.status]),[[170,'Adelaide','included'],[340,'Adelaide','included']]);
+});
