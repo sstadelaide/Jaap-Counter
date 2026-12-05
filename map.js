@@ -120,14 +120,22 @@ function layoutCities(data,positions={}){
 }
 function cityKey(cities,side){
  const ranked=!!side;
- const panel=ranked?{x:side==='left'?80:1180,y:274,w:660,h:619}:keyPanel;
- const scale=ranked?(mapPanel.w-panel.w-36)/mapPanel.w:keyMapScale;
- const mapLeft=ranked?(side==='left'?panel.x+panel.w+12:76):73;
- const offset={x:mapLeft-mapPanel.x*scale,y:mapPanel.y+(mapPanel.h*(1-scale))/2-mapPanel.y*scale};
  const n=cities.length;
  const columns=Math.max(1,n<=22?1:Math.ceil(Math.sqrt(n/7)));
  const rows=Math.max(1,Math.ceil(n/columns));
- const rowHeight=Math.min(34,(panel.h-53)/rows);
+ const rowHeight=Math.min(ranked?31:34,(keyPanel.h-53)/rows);
+ let panel=keyPanel;
+ if(ranked){
+  const formatter=new Intl.NumberFormat('en-AU');
+  const contentWidth=cities.reduce((width,{l})=>Math.max(width,
+   Array.from(l.name).length*9 + formatter.format(l.count).length*10 + 40),0);
+  const w=Math.min(660,columns*clamp(contentWidth,208,340)+28);
+  const h=Math.max(96,Math.ceil(rows*rowHeight+53));
+  panel={x:side==='left'?80:1840-w,y:Math.floor(mapPanel.y+(mapPanel.h-h)/2),w,h};
+ }
+ const scale=ranked?(mapPanel.w-panel.w-36)/mapPanel.w:keyMapScale;
+ const mapLeft=ranked?(side==='left'?panel.x+panel.w+12:76):73;
+ const offset={x:mapLeft-mapPanel.x*scale,y:mapPanel.y+(mapPanel.h*(1-scale))/2-mapPanel.y*scale};
  const columnWidth=(panel.w-28)/columns;
  const mapped=cities.filter(item=>item.p).length;
  const badgeSize=Math.min(23,Math.max(5,Math.floor(Math.sqrt(925*541/(Math.max(1,mapped)*4)))));
@@ -203,9 +211,15 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
  }
  if(cityLayout.key) {
   const {entries,rowHeight,columnWidth,badgeSize,panel,ranked}=mapKey;
-  const card=night?'#142334':'#fffaf0',showNames=ranked||data.showLocationNames;
+  const showNames=ranked||data.showLocationNames;
+  const card=ranked?(anniversary?'#f1d9d4':night?'#24374c':'#f3dfb8'):(night?'#142334':'#fffaf0');
   box(panel.x,panel.y,panel.w,panel.h,card,12);
-  text(showNames?'COUNTS BY CITY':'COUNTS BY PIN',panel.x+15,panel.y+29,17,gold,'left','Segoe UI',panel.w-30,'600');
+  if(ranked){
+   x.strokeStyle=anniversary?'#bd8e82':night?'#607a98':'#bd9b62';
+   x.lineWidth=1;
+   x.stroke();
+  }
+  text(showNames?'COUNTS BY CITY':'COUNTS BY PIN',panel.x+15,panel.y+29,17,ranked?fg:gold,'left','Segoe UI',panel.w-30,'600');
   if(!entries.length)text('No city counts for this period',panel.x+15,panel.y+63,18,muted,'left','Segoe UI',panel.w-30);
   for(const {l,p,marker,number,x:px,y:py} of entries) {
    const color=ranked?cityColour(l,intensity(l.count,target)):'hsl('+l.hue+',65%,'+(night?67:32)+'%)';
@@ -213,7 +227,9 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
     box(marker.x-badgeSize/2,marker.y-badgeSize/2,badgeSize,badgeSize,color,badgeSize*.32);
     fitLine(String(number),marker.x,marker.y+badgeSize*.22,badgeSize*.65,night?'#101b2a':'#fff',badgeSize-2,'center','700');
    }
-   const size=Math.min(18,rowHeight*.58),markWidth=Math.min(26,columnWidth*.16),countWidth=columnWidth*.26;
+   const size=Math.min(18,rowHeight*.58),markWidth=Math.min(ranked?18:26,columnWidth*.16);
+   const total=fmt(l.count);
+   const countWidth=ranked?Math.min(columnWidth*.45,Math.max(28,total.length*size*.61)):columnWidth*.26;
    const valueY=py+rowHeight*.68;
    const left=px+markWidth+2,right=px+columnWidth-4;
    if(ranked&&p){
@@ -223,7 +239,7 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
     fitLine(number===null?'–':String(number),px,valueY,size,color,markWidth,'left','700');
    }
    if(showNames)fitLine(l.name,left,valueY,size,fg,Math.max(1,right-left-countWidth-8));
-   fitLine(fmt(l.count),right,valueY,size,fg,showNames?countWidth:right-left,'right','600');
+   fitLine(total,right,valueY,size,fg,showNames?countWidth:right-left,'right','600');
   }
  }else for(const {l,r,p} of cityLayout.labels) {
   const strength=intensity(l.count,target),color=p?cityColour(l,strength):muted;

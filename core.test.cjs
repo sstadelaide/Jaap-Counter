@@ -384,6 +384,8 @@ test('ranked city lists show all cities in descending order on either side of th
   const {labels,key}=M.layoutCities(M.buildData(state,'2026-11-23'));
   assert.equal(labels.length,0);
   assert.equal(key.ranked,true);
+  assert(key.panel.w<400&&key.panel.h<190);
+  assert(key.entries.every(item=>item.y>=key.panel.y&&item.y+key.rowHeight<=key.panel.y+key.panel.h));
   assert.deepEqual(key.entries.map(({l})=>[l.name,l.count]),[['Exampletown',1000],['Sydney',700],['Adelaide',300]]);
   assert.equal(key.entries[0].p,null);
   assert(key.entries.every(item=>item.marker===null));
