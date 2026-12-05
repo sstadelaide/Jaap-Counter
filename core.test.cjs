@@ -371,3 +371,25 @@ test('a shared location on a matching family subtotal fills unlabelled locations
  const state=J.importChat(J.fresh(),input).state;
  assert.deepEqual(state.rows.map(row=>[row.count,row.location,row.status]),[[170,'Adelaide','included'],[340,'Adelaide','included']]);
 });
+
+test('ranked city lists show all cities in descending order on either side of the map',()=>{
+ const state=J.importChat(J.fresh(),[
+  msg(23,'8:10','Example One','300 Adelaide'),
+  msg(23,'8:11','Example Two','1000 - Exampletown'),
+  msg(23,'8:12','Example Three','700 Sydney')
+ ].join('\n')).state;
+ for(const side of ['left','right']){
+  state.settings.posterMapLayout='list-'+side;
+  state.settings.showLocationNames=false;
+  const {labels,key}=M.layoutCities(M.buildData(state,'2026-11-23'));
+  assert.equal(labels.length,0);
+  assert.equal(key.ranked,true);
+  assert.deepEqual(key.entries.map(({l})=>[l.name,l.count]),[['Exampletown',1000],['Sydney',700],['Adelaide',300]]);
+  assert.equal(key.entries[0].p,null);
+  assert(key.entries.every(item=>item.marker===null));
+  for(const {p} of key.entries.slice(1)){
+   assert(side==='left'?p.x>key.panel.x+key.panel.w:p.x<key.panel.x);
+  }
+  assert.equal(J.validateBackup(state).settings.posterMapLayout,'list-'+side);
+ }
+});

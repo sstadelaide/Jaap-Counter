@@ -27,7 +27,7 @@ function buildData(state,week){
   totals.set(city,(totals.get(city)||0)+row.count);
  }
  const locations=[...totals].map(([name,total])=>({name,count:total,...resolve(name,state.settings)})).sort((a,b)=>b.count-a.count);
- return {basis,count,latest,unassigned,showLocationNames:state.settings.showLocationNames!==false,
+ return {basis,count,latest,unassigned,layout:state.settings.posterMapLayout||'callouts',showLocationNames:state.settings.showLocationNames!==false,
   locations:locations.filter(l=>Number.isFinite(l.lat)&&Number.isFinite(l.lon)),
   unmapped:locations.filter(l=>!Number.isFinite(l.lat)||!Number.isFinite(l.lon)),
   opening:basis==='weekly'?0:state.settings.openingBalance};
@@ -36,7 +36,7 @@ const mapPanel = {x:64,y:258,w:1792,h:651};
 const keyPanel = {x:1096,y:274,w:744,h:619};
 const calloutSize = {w:225,h:76};
 const keyMapScale = .56;
-const keyMapOffset = {x:73-mapPanel.x*keyMapScale,y:mapPanel.y+(mapPanel.h*(1-keyMapScale))/2-mapPanel.y*keyMapScale};
+
 const clamp = (value,min,max) => Math.min(max,Math.max(min,value));
 
 function overlaps(a,b,gap=0) {
@@ -104,6 +104,9 @@ function layoutCities(data,positions={}){
   return {l,p:{x:p.x,y:clamp(p.y,275,892)}};
  });
  const cities=[...plotted,...data.unmapped.map(l=>({l,p:null}))];
+ if(data.layout==='list-left'||data.layout==='list-right'){
+  return cityKey(cities,data.layout==='list-left'?'left':'right');
+ }
  const showNames=data.showLocationNames!==false;
  const sizes=showNames?[calloutSize,{w:174,h:59},{w:138,h:48}]:[{w:107,h:42},{w:92,h:36},{w:76,h:31}];
  for(const size of sizes){
@@ -113,24 +116,34 @@ function layoutCities(data,positions={}){
   const labels=calloutLayout(cities,size,positions);
   if(labels) return {labels,key:null};
  }
- const n=plotted.length+data.unmapped.length;
- const columns=Math.max(1,n<=22 ? 1 : Math.ceil(Math.sqrt(n/7)));
- const rows=Math.ceil(n/columns);
- const rowHeight=Math.min(34,(keyPanel.h-53)/rows);
- const columnWidth=(keyPanel.w-28)/columns;
- const badgeSize=Math.min(23,Math.max(5,Math.floor(Math.sqrt(925*541/(Math.max(1,plotted.length)*4)))));
+ return cityKey(cities);
+}
+function cityKey(cities,side){
+ const ranked=!!side;
+ const panel=ranked?{x:side==='left'?80:1180,y:274,w:660,h:619}:keyPanel;
+ const scale=ranked?(mapPanel.w-panel.w-36)/mapPanel.w:keyMapScale;
+ const mapLeft=ranked?(side==='left'?panel.x+panel.w+12:76):73;
+ const offset={x:mapLeft-mapPanel.x*scale,y:mapPanel.y+(mapPanel.h*(1-scale))/2-mapPanel.y*scale};
+ const n=cities.length;
+ const columns=Math.max(1,n<=22?1:Math.ceil(Math.sqrt(n/7)));
+ const rows=Math.max(1,Math.ceil(n/columns));
+ const rowHeight=Math.min(34,(panel.h-53)/rows);
+ const columnWidth=(panel.w-28)/columns;
+ const mapped=cities.filter(item=>item.p).length;
+ const badgeSize=Math.min(23,Math.max(5,Math.floor(Math.sqrt(925*541/(Math.max(1,mapped)*4)))));
  const spacing=badgeSize+4;
- const spots=gridPoints(91,293,1059,879,spacing,spacing);
+ const spots=ranked?[]:gridPoints(91,293,1059,879,spacing,spacing);
  const used=new Set();
- const entries=cities.map((item,index)=>{
-  const p=item.p && {x:keyMapOffset.x+item.p.x*keyMapScale,y:keyMapOffset.y+item.p.y*keyMapScale};
-  const marker=p && nearest(spots,p,point=>!used.has(point));
-  if(marker) used.add(marker);
+ const ordered=ranked?[...cities].sort((a,b)=>b.l.count-a.l.count||a.l.name.localeCompare(b.l.name)):cities;
+ const entries=ordered.map((item,index)=>{
+  const p=item.p && {x:offset.x+item.p.x*scale,y:offset.y+item.p.y*scale};
+  const marker=p && !ranked ? nearest(spots,p,point=>!used.has(point)) : null;
+  if(marker)used.add(marker);
   return {l:item.l,p,marker,number:p?index+1:null,
-   x:keyPanel.x+14+Math.floor(index/rows)*columnWidth,
-   y:keyPanel.y+43+(index%rows)*rowHeight};
+   x:panel.x+14+Math.floor(index/rows)*columnWidth,
+   y:panel.y+43+(index%rows)*rowHeight};
  });
- return {labels:[],key:{entries,rowHeight,columnWidth,badgeSize}};
+ return {labels:[],key:{entries,rowHeight,columnWidth,badgeSize,panel,scale,offset,ranked}};
 }
 function draw(canvas,state,week,watermark,positions=state.settings.posterLabels || {}){
  const x=canvas.getContext('2d'),s=J.summary(state,week),data=buildData(state,week),anniversary=state.settings.theme==='anniversary',night=state.settings.theme==='night',target=state.settings.glowTarget||100000,final=s.final&&!s.unfinished&&!data.unmapped.length,fmt=n=>new Intl.NumberFormat('en-AU').format(n);
@@ -155,7 +168,8 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
  text(overallLabel,1555,96,17,night?'#bdd0b8':'#efce9d','left','Segoe UI',255,'600');text(fmt(overall),1555,170,55,night?'#ecf6d7':'#fff2dc','left','Segoe UI',255,'600');
  const goal=state.settings.goal||5000000,pct=overall/goal*100;box(1240,224,595,5,night?'#2d4050':'#dfd1bd',3);if(pct>0)box(1240,224,595*Math.min(1,pct/100),5,gold,3);text('TARGET '+fmt(goal)+' CHANTS · '+new Intl.NumberFormat('en-AU',{maximumFractionDigits:2}).format(pct)+'%',1240,248,15,gold,'left','Segoe UI',595,'600');box(64,258,1792,651,mapBg,18);x.save();x.beginPath();x.roundRect(64,258,1792,651,18);x.clip();
  x.save();
- if(cityLayout.key){x.translate(keyMapOffset.x,keyMapOffset.y);x.scale(keyMapScale,keyMapScale);}
+ const mapKey=cityLayout.key;
+ if(mapKey){x.translate(mapKey.offset.x,mapKey.offset.y);x.scale(mapKey.scale,mapKey.scale);}
  // An equirectangular base map. Country geometry is local public-domain Natural Earth data.
  x.strokeStyle=anniversary?'#9c6d5228':night?'#46627a33':'#7e9b8f25';x.lineWidth=1;for(let lon=-180;lon<=180;lon+=30){const p=project(lon,0);x.beginPath();x.moveTo(p.x,270);x.lineTo(p.x,870);x.stroke();}for(let lat=-60;lat<=80;lat+=20){const p=project(0,lat);x.beginPath();x.moveTo(95,p.y);x.lineTo(1825,p.y);x.stroke();}
  for(const polygon of world){x.beginPath();for(const ring of polygon){let last=null;for(const[lon,lat]of ring){const p=project(lon,lat);if(!last||Math.abs(p.x-last.x)>1300)x.moveTo(p.x,p.y);else x.lineTo(p.x,p.y);last=p;}x.closePath();}x.fillStyle=land;x.fill('evenodd');x.strokeStyle=border;x.lineWidth=.8;x.stroke();}
@@ -163,12 +177,13 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
  for(const[t,lon,lat]of[['NORTH AMERICA',-112,43],['SOUTH AMERICA',-62,-16],['EUROPE',19,54],['AFRICA',17,5],['ASIA',90,57],['OCEANIA',139,-22]]){const p=project(lon,lat);text(t,p.x,p.y,14,anniversary?'#8c5f5366':night?'#7893a16b':'#6f80767a','center','Segoe UI',270,'600');}
  x.restore();
  const markers=(cityLayout.key?.entries || cityLayout.labels).filter(item=>item.p);
- const cityColour=(location,t)=>'hsl('+location.hue+',82%,'+(night?46+25*t:36+20*t)+'%)';
+ const cityColour=(location,t)=>'hsl('+location.hue+',82%,'+(mapKey?.ranked?29+40*t:night?46+25*t:36+20*t)+'%)';
  for(const {l,p} of markers) {
-  const t=intensity(l.count,target),radius=(25+40*t)*(cityLayout.key ? .64 : 1);
+  const t=intensity(l.count,target),radius=mapKey?.ranked?10+40*t:(25+40*t)*(mapKey ? .64 : 1);
   const glow=x.createRadialGradient(p.x,p.y,0,p.x,p.y,radius);
-  glow.addColorStop(0,'hsla('+l.hue+',90%,65%,'+(.4+.5*t)+')');
-  glow.addColorStop(.4,'hsla('+l.hue+',85%,55%,'+(.12+.35*t)+')');
+  const light=mapKey?.ranked?36+38*t:65;
+  glow.addColorStop(0,'hsla('+l.hue+',90%,'+light+'%,'+(.4+.5*t)+')');
+  glow.addColorStop(.4,'hsla('+l.hue+',85%,'+(light-10)+'%,'+(.12+.35*t)+')');
   glow.addColorStop(1,'hsla('+l.hue+',80%,50%,0)');
   x.fillStyle=glow;
   x.fillRect(p.x-radius,p.y-radius,radius*2,radius*2);
@@ -181,18 +196,19 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
    if(r) x.lineTo((p.x+anchor.x)/2,p.y);
    x.lineTo(anchor.x,anchor.y);x.stroke();
   }
-  const size=cityLayout.key ? 3+2*strength : 4+4*strength;
+  const size=mapKey?.ranked ? 4+4*strength : mapKey ? 3+2*strength : 4+4*strength;
   x.strokeStyle=color;x.lineWidth=1.5;x.beginPath();x.arc(p.x,p.y,size*2,0,Math.PI*2);x.stroke();
   x.fillStyle=color;x.beginPath();x.arc(p.x,p.y,size,0,Math.PI*2);x.fill();
   x.strokeStyle=night?'#ecf6ff':'#fff';x.lineWidth=1.5;x.stroke();
  }
  if(cityLayout.key) {
-  const {entries,rowHeight,columnWidth,badgeSize}=cityLayout.key;
-  const card=night?'#142334':'#fffaf0';
-  box(keyPanel.x,keyPanel.y,keyPanel.w,keyPanel.h,card,12);
-  text(data.showLocationNames?'COUNTS BY CITY':'COUNTS BY PIN',keyPanel.x+15,keyPanel.y+29,17,gold,'left','Segoe UI',keyPanel.w-30,'600');
-  for(const {l,marker,number,x:px,y:py} of entries) {
-   const color='hsl('+l.hue+',65%,'+(night?67:32)+'%)';
+  const {entries,rowHeight,columnWidth,badgeSize,panel,ranked}=mapKey;
+  const card=night?'#142334':'#fffaf0',showNames=ranked||data.showLocationNames;
+  box(panel.x,panel.y,panel.w,panel.h,card,12);
+  text(showNames?'COUNTS BY CITY':'COUNTS BY PIN',panel.x+15,panel.y+29,17,gold,'left','Segoe UI',panel.w-30,'600');
+  if(!entries.length)text('No city counts for this period',panel.x+15,panel.y+63,18,muted,'left','Segoe UI',panel.w-30);
+  for(const {l,p,marker,number,x:px,y:py} of entries) {
+   const color=ranked?cityColour(l,intensity(l.count,target)):'hsl('+l.hue+',65%,'+(night?67:32)+'%)';
    if(marker) {
     box(marker.x-badgeSize/2,marker.y-badgeSize/2,badgeSize,badgeSize,color,badgeSize*.32);
     fitLine(String(number),marker.x,marker.y+badgeSize*.22,badgeSize*.65,night?'#101b2a':'#fff',badgeSize-2,'center','700');
@@ -200,9 +216,14 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
    const size=Math.min(18,rowHeight*.58),markWidth=Math.min(26,columnWidth*.16),countWidth=columnWidth*.26;
    const valueY=py+rowHeight*.68;
    const left=px+markWidth+2,right=px+columnWidth-4;
-   fitLine(number===null?'–':String(number),px,valueY,size,color,markWidth,'left','700');
-   if(data.showLocationNames)fitLine(l.name,left,valueY,size,fg,Math.max(1,right-left-countWidth-8));
-   fitLine(fmt(l.count),right,valueY,size,fg,data.showLocationNames?countWidth:right-left,'right','600');
+   if(ranked&&p){
+    const radius=Math.min(7,markWidth*.32,rowHeight*.26);
+    x.fillStyle=color;x.beginPath();x.arc(px+markWidth/2,py+rowHeight*.48,radius,0,Math.PI*2);x.fill();
+   }else{
+    fitLine(number===null?'–':String(number),px,valueY,size,color,markWidth,'left','700');
+   }
+   if(showNames)fitLine(l.name,left,valueY,size,fg,Math.max(1,right-left-countWidth-8));
+   fitLine(fmt(l.count),right,valueY,size,fg,showNames?countWidth:right-left,'right','600');
   }
  }else for(const {l,r,p} of cityLayout.labels) {
   const strength=intensity(l.count,target),color=p?cityColour(l,strength):muted;
@@ -234,7 +255,7 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
   if(data.opening)notes.push('Opening balance '+fmt(data.opening)+' has no location allocation');
   text(notes.join(' · '),740,986,17,muted,'center','Segoe UI',1100);
  }
- text(state.settings.footer,740,1037,29,fg,'center','Georgia',1100);text('Made with Natural Earth',85,1055,10,muted,'left','Segoe UI',200);
+ text(state.settings.footer,740,1037,29,fg,'center','Georgia',1100);
  return {...data,cityLayout};
 }
 function hueToHex(h){const s=.75,l=.55,a=s*Math.min(l,1-l),f=n=>{const k=(n+h/30)%12;return Math.round(255*(l-a*Math.max(-1,Math.min(k-3,9-k,1)))).toString(16).padStart(2,'0');};return'#'+f(0)+f(8)+f(4);}
