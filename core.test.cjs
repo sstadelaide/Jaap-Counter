@@ -4,7 +4,23 @@ const msg=(day,time,name,body)=>'11/'+day+'/26, '+time+' PM - '+name+': '+body;
 const sample=[msg(22,'9:00','Older','500 - Adelaide'),msg(23,'9:00','A','1,500 - Adelaide'),msg(24,'9:00','A','890 - Adelaide'),msg(24,'9:01','B','108 - Sydney')].join('\n');
 test('daily counts are added, even when the next day is lower; older period excluded',()=>{const r=J.importChat(J.fresh(),sample,'chat.txt');assert.equal(r.result.added,3);assert.equal(r.result.beforeStart,1);assert.equal(J.summary(r.state,'2026-11-23').weekly,2498);});
 test('same export does not duplicate counts or overwrite review decisions',()=>{let s=J.importChat(J.fresh(),sample).state;s.rows[0].status='excluded';s.rows[0].reviewed=true;const second=J.importChat(s,sample);assert.equal(second.result.added,0);assert.equal(second.result.duplicate,3);assert.equal(second.state.rows.length,3);assert.equal(second.state.rows[0].status,'excluded');});
-test('message edits reopen review instead of double-counting',()=>{const s=J.importChat(J.fresh(),sample).state;J.finalise(s,'2026-11-23');const changed=J.importChat(s,sample.replace('1,500','1,600'));assert.equal(changed.result.updated,1);assert.equal(changed.state.rows.length,3);assert.equal(changed.state.rows[0].status,'pending');assert.equal(changed.state.weeks['2026-11-23'].stale,true);assert.equal(s.weeks['2026-11-23'].stale,false);});
+test('message edits reopen unreviewed drafts while finalised rows are protected',()=>{
+ const state=J.importChat(J.fresh(),sample).state;
+ const edited=sample.replace('1,500','1,600');
+ const draft=J.importChat(state,edited);
+ assert.equal(draft.result.updated,1);
+ assert.equal(draft.state.rows[0].status,'pending');
+ J.finalise(state,'2026-11-23');
+ const published=J.importChat(state,edited);
+ assert.equal(published.result.updated,0);
+ assert.equal(published.result.protectedMessages,1);
+ assert.deepEqual(published.state.rows,state.rows);
+ assert.deepEqual(published.state.weeks,state.weeks);
+ const withLateEntry=J.importChat(state,sample+'\n'+msg(23,'9:10','Another participant','215 Adelaide'));
+ assert.equal(withLateEntry.result.added,0);
+ assert.deepEqual(withLateEntry.state.rows,state.rows);
+ assert.deepEqual(withLateEntry.state.weeks,state.weeks);
+});
 test('deleted imported message is removed from included totals pending review',()=>{const s=J.importChat(J.fresh(),sample).state;const r=J.importChat(s,sample.replace('1,500 - Adelaide','This message was deleted'));assert.equal(r.state.rows[0].status,'pending');assert.equal(J.sum(r.state.rows),998);});
 test('separate same-day messages count once each even with identical content and minute',()=>{
  const input=[msg(23,'9:00','Example Organizer','100 Adelaide'),msg(23,'9:00','Example Organizer','100 Adelaide'),
@@ -394,4 +410,75 @@ test('ranked city lists show all cities in descending order on either side of th
   }
   assert.equal(J.validateBackup(state).settings.posterMapLayout,'list-'+side);
  }
+});
+
+
+test('Saturday reporting cuts over after Friday with earlier published weeks intact',()=>{
+ const exportText=[
+  '12/04/26, 9:00 PM - Example One: 130 Adelaide',
+  '12/05/26, 9:00 PM - Example One: 210 Adelaide',
+  '12/06/26, 9:00 PM - Example One: 330 Adelaide',
+  '12/07/26, 9:00 PM - Example One: 440 Adelaide',
+  '12/11/26, 11:58 PM - Example One: 570 Adelaide',
+  '12/12/26, 12:01 AM - Example One: 680 Adelaide',
+  '12/18/26, 11:58 PM - Example One: 790 Adelaide',
+  '12/19/26, 12:01 AM - Example One: 880 Adelaide'
+ ].join('\n');
+ const state=J.importChat(J.fresh(),exportText).state;
+ J.finalise(state,'2026-11-30');
+ delete state.weeks['2026-11-30'].end;
+ const old=JSON.stringify(state.weeks['2026-11-30']);
+ const restored=J.validateBackup(state);
+ assert.equal(J.weekEnd('2026-11-30',restored),'2026-12-06');
+ assert.equal(J.weekEnd('2026-12-07',restored),'2026-12-11');
+ assert.equal(J.weekOf('2026-12-12',restored),'2026-12-12');
+ assert.equal(J.weekEnd('2026-12-12',restored),'2026-12-18');
+ assert.equal(J.weekOf('2026-12-19',restored),'2026-12-19');
+ assert.equal(J.summary(restored,'2026-11-30').weekly,670);
+ assert.equal(J.summary(restored,'2026-12-07').weekly,1010);
+ J.finalise(restored,'2026-12-07');
+ const reopened=J.validateBackup(restored);
+ assert.equal(J.weekEnd('2026-12-07',reopened),'2026-12-11');
+ assert.equal(J.weekOf('2026-12-12',reopened),'2026-12-12');
+ assert.equal(JSON.stringify(reopened.weeks['2026-11-30']),old);
+ assert.equal(J.summary(reopened,'2026-12-12').overall,3150);
+ assert.equal(J.summary(reopened,'2026-12-12').weekly,1470);
+ reopened.settings.mapBasis='to-date';
+ assert.equal(M.buildData(reopened,'2026-12-07').count,1680);
+ assert.equal(M.buildData(reopened,'2026-12-12').count,3150);
+ assert.match(J.weekRange('2026-12-12',reopened),/Sat.*12 Dec.*Fri.*18 Dec.*2026/);
+});
+test('a later archive created by the Monday calendar retains its original dates',()=>{
+ const state=J.fresh();
+ state.weeks={'2026-12-07':{total:0,signature:'[]',stale:false}};
+ assert.equal(J.weekOf('2026-12-12',state),'2026-12-07');
+ assert.equal(J.weekEnd('2026-12-07',state),'2026-12-13');
+ assert.equal(J.weekEnd('2026-12-14',state),'2026-12-18');
+ assert.equal(J.weekOf('2026-12-19',state),'2026-12-19');
+});
+test('an exact file re-import is a no-op across naming, date settings and groups',()=>{
+ const state=J.importChat(J.fresh(),sample,'first.txt',{fileHash:'a'.repeat(64),group:'original'}).state;
+ state.settings.dateFormat='dmy';
+ const repeat=J.importChat(state,sample,'renamed.txt',{fileHash:'a'.repeat(64),group:'ladies'});
+ assert.equal(repeat.result.alreadyImported,true);
+ assert.equal(repeat.state,state);
+ assert.equal(state.rows.length,3);
+ assert.deepEqual(J.resetCounts(state,'2026-12-12').importFiles,{});
+});
+test('an edited export preserves reviewed records in an open week',()=>{
+ const state=J.importChat(J.fresh(),sample).state;
+ state.rows[0].reviewed=true;
+ const changed=J.importChat(state,sample.replace('1,500','1,600'));
+ assert.equal(changed.result.protectedMessages,1);
+ assert.deepEqual(changed.state.rows,state.rows);
+});
+test('an open week can still attribute a You entry on an exact file re-import',()=>{
+ const raw=msg(23,'8:00','You','130 Adelaide');
+ const fileHash='b'.repeat(64);
+ const partial=J.importChat(J.fresh(),raw,'chat.txt',{fileHash}).state;
+ const named=J.importChat(partial,raw,'chat.txt',{fileHash,exporter:'Example Person'}).state;
+ assert.equal(named.rows.length,1);
+ assert.equal(named.rows[0].person,'Example Person');
+ assert.equal(named.rows[0].status,'included');
+ assert.equal(J.importChat(named,raw,'chat.txt',{fileHash,exporter:'Different Person'}).result.alreadyImported,true);
 });

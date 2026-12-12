@@ -11,7 +11,7 @@ function resolve(name,settings={}){const city=J.canonicalLocation(name),override
 function intensity(count,target=100000){return Math.sqrt(Math.max(0,Math.min(1,count/Math.max(1,target))));}
 function project(lon,lat){return{x:95+(lon+180)/360*1730,y:270+(84-lat)/144*600};}
 function buildData(state,week){
- const basis=state.settings.mapBasis||'overall',lastDay=J.shift(week,6);
+ const basis=state.settings.mapBasis||'overall',lastDay=J.weekEnd(week,state);
  const rows=basis==='to-date' ?
   state.rows.filter(row=>row.date>=state.settings.startDate && row.date<=lastDay) : J.rowsForWeek(state,week);
  if(basis==='overall')for(const [earlier,saved] of Object.entries(state.weeks)){
@@ -170,7 +170,7 @@ function draw(canvas,state,week,watermark,positions=state.settings.posterLabels 
  }
  function box(px,py,w,h,fill,r=12){x.fillStyle=fill;x.beginPath();x.roundRect(px,py,w,h,r);x.fill();}
  const hasHeader=(state.settings.branding||J.defaultBranding()).header.some(i=>i.enabled&&(i.theme==='all'||i.theme===(anniversary?'saffron':state.settings.theme))),hx=hasHeader?466:85,hm=hasHeader?730:1100;text(state.settings.subtitle.toUpperCase(),hx,68,19,gold,'left','Segoe UI',hm,'600');text(state.settings.title,hx,136,hasHeader?56:69,fg,'left','Georgia',hm);text(state.settings.occasion,hx,182,23,muted,'left','Segoe UI',hm);
- const range=J.dateLabel(week).replace(/ \d{4}$/,'')+' – '+J.dateLabel(J.shift(week,6));text(range.toUpperCase(),hx,226,18,gold,'left','Segoe UI',hm,'600');
+ const range=J.weekRange(week,state);text(range.toUpperCase(),hx,226,18,gold,'left','Segoe UI',hm,'600');
  box(1240,57,275,156,anniversary?'#f0ddc2':night?'#1c2c3e':'#eddfc8');box(1532,57,303,156,anniversary?'#5d0010':night?'#30413e':'#713429');
  text('THIS WEEK',1262,96,17,night?'#a6bccb':'#8b6952','left','Segoe UI',240,'600');text(fmt(s.weekly),1262,170,55,fg,'left','Segoe UI',240,'600');
  text(overallLabel,1555,96,17,night?'#bdd0b8':'#efce9d','left','Segoe UI',255,'600');text(fmt(overall),1555,170,55,night?'#ecf6d7':'#fff2dc','left','Segoe UI',255,'600');

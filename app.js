@@ -48,7 +48,7 @@ async function openCloud() {
   // Keep cloud uploads in memory. A fresh browser gets them from Supabase after sign-in.
   await logos.restoreRecords(images);
   state = records;
-  week = state.rows.length ? J.weekOf(state.rows[state.rows.length - 1].date) : J.weekOf(today());
+  week = state.rows.length ? J.weekOf(state.rows[state.rows.length - 1].date,state) : J.weekOf(today(),state);
   page = 0;
   cloudDirty = false;
   cloudConflict = false;
@@ -181,21 +181,21 @@ async function startCloud() {
 }
 
 try{const saved=hosted?null:localStorage.getItem(KEY);if(saved)state=J.validateBackup(JSON.parse(saved));}catch(e){storageError='Saved records could not be loaded. Restore a backup before importing more files. '+e.message;}
-if(state.rows.length)week=J.weekOf(state.rows[state.rows.length-1].date);
+if(state.rows.length)week=J.weekOf(state.rows[state.rows.length-1].date,state);
 const logos=new window.JaapBranding.Manager({volatile:hosted,getState:()=>state,commit:branding=>{const previous=state.settings.branding;state.settings.branding=branding;if(!save()){state.settings.branding=previous;return false;}return true;},onReady:()=>{renderPoster();logos.paintHeader();},notice,confirm:confirmAction});
 function notice(message,warning=false){$('notice').textContent=message;$('notice').className='notice'+(warning?' warning':'');$('notice').hidden=false;}
 function save(){if(hosted)return queueCloudSave();try{localStorage.setItem(KEY,JSON.stringify(state));$('saved-state').textContent='Saved on this browser';return true;}catch(e){$('saved-state').textContent='Not saved — download a backup';notice('Browser storage is unavailable or full. Download a backup now to preserve these records.',true);return false;}}
-function weeks(){const values=new Set([J.weekOf(state.settings.startDate),J.weekOf(today()),week,...state.rows.filter(r=>r.date>=state.settings.startDate).map(r=>J.weekOf(r.date))]);return[...values].sort().reverse();}
-function weekText(w){return J.dateLabel(w).replace(/ \d{4}$/,'')+' – '+J.dateLabel(J.shift(w,6));}
+function weeks(){const values=new Set([J.weekOf(state.settings.startDate,state),J.weekOf(today(),state),week,...state.rows.filter(r=>r.date>=state.settings.startDate).map(r=>J.weekOf(r.date,state))]);return[...values].sort().reverse();}
+function weekText(w){return J.weekRange(w,state);}
 function renderWeeks(){$('week-select').innerHTML=weeks().map(w=>'<option value="'+w+'">'+esc(weekText(w))+(state.weeks[w]&&!state.weeks[w].stale?' · Final':'')+'</option>').join('');$('week-select').value=week;}
 function showView(name){if(!['overview','records','poster','settings'].includes(name))name='overview';document.querySelectorAll('.view').forEach(el=>el.hidden=el.id!=='view-'+name);document.querySelectorAll('.nav').forEach(el=>el.classList.toggle('active',el.dataset.view===name));const copy={overview:['EVERY CHANT COUNTS','Together, one mantra.','A simple home for your daily counts and weekly milestones.'],records:['A RECORD OF EVERY CONTRIBUTION','Every count, accounted for.','Review daily submissions and keep a clear record of the week.'],poster:['A MILESTONE TO SHARE','Our devotion, in a picture.','A weekly update, ready for your WhatsApp group.'],settings:['YOUR LOCAL WORKSPACE','A little setup. A lasting record.','Manage the counting period, poster wording and saved records.']}[name];$('view-eyebrow').textContent=copy[0];$('view-title').textContent=copy[1];$('view-description').textContent=copy[2];if(name==='settings')fillSettings();if(location.hash!=='#'+name)history.replaceState(null,'','#'+name);window.scrollTo(0,0);}
 function render(){renderWeeks();const s=J.summary(state,week);renderGoal(s);$('start-label').textContent=J.dateLabel(state.settings.startDate);$('week-range').textContent=weekText(week);$('stat-week').textContent=fmt(s.weekly);$('stat-week-detail').textContent=s.included+' included daily '+(s.included===1?'submission':'submissions');$('stat-overall').textContent=fmt(s.overall);$('overall-label').textContent=s.final&&!s.unfinished?'OVERALL · FINALISED':'OVERALL · DRAFT';$('stat-overall-detail').textContent=s.unfinished?s.unfinished+' earlier week(s) still need finalising':'Previous finalised weeks + this week';$('stat-review').textContent=fmt(s.pending);$('stat-review-detail').textContent=s.pending?'Flagged entries are outside these totals':'All entries for this week have been reviewed';const pendingAll=state.rows.filter(r=>r.date>=state.settings.startDate&&r.status==='pending').length;$('nav-pending').textContent=pendingAll;$('nav-pending').hidden=!pendingAll;renderDaily(s);renderLocations(s);renderRecords();renderHistory();$('routine-text').textContent=s.pending?'Check '+s.pending+' flagged '+(s.pending===1?'entry':'entries')+', then finalise the week and download your poster.':s.rows.length?'Your records are ready. Open Weekly poster to finalise and share.':'Import a chat export to start your first weekly record.';renderPoster(s);fillSettings();logos.render();}
 function renderGoal(s){const goal=state.settings.goal||5000000,pct=s.overall/goal*100;$('goal-target').textContent=fmt(goal);$('goal-earned').textContent=fmt(s.overall)+' counted together'+(s.final&&!s.unfinished?'':' · draft');$('goal-percent').textContent=new Intl.NumberFormat('en-AU',{maximumFractionDigits:2}).format(pct)+'%';$('goal-fill').style.width=Math.min(100,pct)+'%';$('goal-track').setAttribute('aria-valuemax',goal);$('goal-track').setAttribute('aria-valuenow',Math.min(goal,s.overall));$('goal-remaining').textContent=s.overall>=goal?'Our shared target has been reached.':fmt(goal-s.overall)+' to reach our target';}
-function renderDaily(s){const days=Array.from({length:7},(_,i)=>{const date=J.shift(week,i);return{date,total:J.sum(s.rows.filter(r=>r.date===date))};}),max=Math.max(1,...days.map(d=>d.total));$('daily-chart').innerHTML=days.map((d,i)=>'<div class="day-column" title="'+esc(J.dateLabel(d.date)+': '+fmt(d.total))+'"><span class="value">'+fmt(d.total)+'</span><div class="bar '+(!d.total?'zero':'')+'" style="height:'+Math.max(4,Math.round(d.total/max*122))+'px"></div><span>'+['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i]+'</span></div>').join('');}
+function renderDaily(s){const days=[],end=J.weekEnd(week,state);for(let date=week;date<=end;date=J.shift(date,1)){const weekday=new Date(date+'T12:00:00Z').getUTCDay();days.push({date,total:J.sum(s.rows.filter(r=>r.date===date)),label:['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][weekday]});}const max=Math.max(1,...days.map(d=>d.total));$('daily-chart').innerHTML=days.map(d=>'<div class="day-column" title="'+esc(J.dateLabel(d.date)+': '+fmt(d.total))+'"><span class="value">'+fmt(d.total)+'</span><div class="bar '+(!d.total?'zero':'')+'" style="height:'+Math.max(4,Math.round(d.total/max*122))+'px"></div><span>'+d.label+'</span></div>').join('');}
 function renderLocations(s){const list=Object.entries(s.locations).sort((a,b)=>b[1]-a[1]),max=Math.max(1,...list.map(x=>x[1]));$('location-list').innerHTML=list.length?list.map(([name,n])=>'<div class="location-row"><span>'+esc(name)+'</span><strong>'+fmt(n)+'</strong><div class="location-track"><i style="width:'+(n/max*100).toFixed(1)+'%"></i></div></div>').join(''):'<div class="empty">Your community totals will appear here<br>after counts are imported and reviewed.</div>';}
 function filteredRows(){const query=$('search').value.trim().toLowerCase(),status=$('status-filter').value;return J.rowsForWeek(state,week).filter(r=>(status==='all'||r.status===status)&&(!query||[r.person,r.sender,r.location,J.canonicalLocation(r.location),r.body,J.groupLabel(r.group)].join(' ').toLowerCase().includes(query))).sort((a,b)=>a.date.localeCompare(b.date)||a.line-b.line);}
 function renderRecords(){const rows=filteredRows(),size=40;page=Math.max(0,Math.min(page,Math.ceil(rows.length/size)-1));$('records-body').innerHTML=rows.slice(page*size,(page+1)*size).map(r=>'<tr><td>'+esc(J.dateLabel(r.date).replace(/ \d{4}$/,''))+'<small>'+esc(r.time)+'</small></td><td>'+esc(r.person)+(r.person!==r.sender?'<small>Submitted by '+esc(r.sender)+'</small>':'')+'<small>'+esc(r.reviewed?r.note||'Reviewed':r.warnings[0]||'Daily submission')+'</small><small>'+esc(J.groupLabel(r.group))+'</small></td><td>'+esc(J.canonicalLocation(r.location)||'Not supplied')+'</td><td class="numeric">'+(r.count===null?'—':fmt(r.count))+(r.unit==='mala'?'<small>malas</small>':'')+'</td><td><span class="status '+r.status+'">'+({included:'Included',pending:'Needs review',excluded:'Excluded'}[r.status])+'</span></td><td><button class="button secondary compact" data-review="'+esc(encodeURIComponent(r.id))+'">'+(r.status==='pending'?'Review':'Edit')+'</button></td></tr>').join('')||'<tr><td colspan="6" class="empty">No entries match this week and filter.</td></tr>';$('record-count').textContent=rows.length?((page*size+1)+'–'+Math.min((page+1)*size,rows.length)+' of '+rows.length+' entries'):'0 entries';$('prev-page').disabled=page===0;$('next-page').disabled=(page+1)*size>=rows.length;$('export-csv').disabled=!rows.length;}
-function renderHistory(){$('import-history').innerHTML=state.imports.length?state.imports.slice().reverse().map(r=>'<div class="import-row"><div><strong>'+esc(r.name)+'</strong><small>'+esc(J.groupLabel(r.group))+' · '+esc(new Date(r.at).toLocaleString('en-AU',{timeZone:'Australia/Adelaide'}))+' · '+(r.format==='mdy'?'Month/day':'Day/month')+' dates</small></div><span>'+r.added+' new · '+r.updated+' updated · '+r.duplicate+' already recorded<br>'+r.beforeStart+' before start · '+r.ignored+' non-count messages</span></div>').join(''):'<p class="muted">No files imported yet. Export your group chat without media, then drop the .txt file above.</p>';}
+function renderHistory(){$('import-history').innerHTML=state.imports.length?state.imports.slice().reverse().map(r=>'<div class="import-row"><div><strong>'+esc(r.name)+'</strong><small>'+esc(J.groupLabel(r.group))+' · '+esc(new Date(r.at).toLocaleString('en-AU',{timeZone:'Australia/Adelaide'}))+' · '+(r.format==='mdy'?'Month/day':'Day/month')+' dates</small></div><span>'+r.added+' new · '+r.updated+' updated · '+r.duplicate+' already recorded<br>'+r.beforeStart+' before start · '+r.ignored+' non-count messages'+(r.protectedMessages?' · '+r.protectedMessages+' protected':'')+'</span></div>').join(''):'<p class="muted">No files imported yet. Export your group chat without media, then drop the .txt file above.</p>';}
 function fillSettings(){const form=$('settings-form');for(const name of ['startDate','dateFormat','openingBalance','goal','title','subtitle','occasion','footer'])form.elements[name].value=state.settings[name];$('poster-theme').value=state.settings.theme;}
 function chooseImportOptions(file){
  const dialog=$('import-dialog'),form=$('import-form');
@@ -209,7 +209,37 @@ function chooseImportOptions(file){
   dialog.showModal();
  });
 }
-async function importFile(file){if(busy)return;busy=true;try{if(!/\.txt$/i.test(file.name))throw Error('Choose the .txt chat export. If WhatsApp gave you a ZIP, extract it first.');if(file.size>30*1024*1024)throw Error('Choose a chat text file smaller than 30 MB.');const options=await chooseImportOptions(file);if(!options)return;const result=J.importChat(state,await file.text(),file.name,options);state=result.state;const active=state.rows.filter(r=>r.date>=state.settings.startDate);if(active.length)week=J.weekOf(active[active.length-1].date);page=0;const stored=save();render();showView('overview');if(stored)notice('Import complete: '+result.result.added+' new entries, '+result.result.updated+' changed entries, '+result.result.duplicate+' already recorded. '+J.summary(state,week).pending+' entries in the selected week need review.');}catch(e){notice(e.message,true);}finally{busy=false;$('chat-file').value='';}}
+async function importFile(file){
+ if(busy)return;
+ busy=true;
+ try{
+  if(!/\.txt$/i.test(file.name))throw Error('Choose the .txt chat export. If WhatsApp gave you a ZIP, extract it first.');
+  if(file.size>30*1024*1024)throw Error('Choose a chat text file smaller than 30 MB.');
+  const options=await chooseImportOptions(file);
+  if(!options)return;
+  const bytes=await file.arrayBuffer();
+  const hash=globalThis.crypto?.subtle?await crypto.subtle.digest('SHA-256',bytes):null;
+  const fileHash=hash?Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,'0')).join(''):undefined;
+  const imported=J.importChat(state,new TextDecoder().decode(bytes),file.name,{...options,fileHash});
+  const result=imported.result;
+  if(result.alreadyImported){
+   notice('This WhatsApp file has already been imported.');
+   return;
+  }
+  state=imported.state;
+  const active=state.rows.filter(row=>row.date>=state.settings.startDate);
+  if(active.length)week=J.weekOf(active[active.length-1].date,state);
+  page=0;
+  const stored=save();
+  render();
+  showView('overview');
+  if(stored){
+   const skipped=result.protectedMessages?' '+result.protectedMessages+' messages skipped to protect finalised weeks or reviewed records.':'';
+   notice('Import complete: '+result.added+' new entries, '+result.updated+' changed entries, '+result.duplicate+' already recorded.'+skipped+' '+J.summary(state,week).pending+' entries in the selected week need review.');
+  }
+ }catch(error){notice(error.message,true);}
+ finally{busy=false;$('chat-file').value='';}
+}
 function openReview(id){const r=state.rows.find(x=>x.id===id);if(!r)return;reviewId=id;reviewUnit=r.unit;const f=$('review-form');for(const name of ['date','person','location','count','note'])f.elements[name].value=r[name]??'';f.elements.location.value=J.canonicalLocation(r.location);f.elements.status.value=r.status==='pending'&&!r.splitRequired?'included':r.status;
 const familySplit=$('family-split-controls');
 familySplit.hidden=!J.canSplitFamily(state,r);
@@ -361,7 +391,7 @@ if(J.isExporterPlaceholder(r.sender)){
  }
 }
 Object.assign(r,{date:f.elements.date.value,person,location:J.canonicalLocation(f.elements.location.value),count,unit:reviewUnit,status,note:f.elements.note.value.trim(),reviewed:status!=='pending'});J.rememberFamily(state.settings,r);J.invalidateWeeks(state);save();$('review-dialog').close();render();});
-$('finalise-week').addEventListener('click',async()=>{const s=J.summary(state,week);let message='Save '+fmt(s.weekly)+' for '+weekText(week)+'? This week will be counted once in the overall total.';if(J.shift(week,6)>=today())message+=' This reporting week has not yet ended; confirm that all intended submissions have been received.';if(!await confirmAction('Finalise this week?',message,'Finalise week'))return;try{J.finalise(state,week);save();render();notice('Week finalised. Your poster is ready to download.');}catch(e){notice(e.message,true);}});
+$('finalise-week').addEventListener('click',async()=>{const s=J.summary(state,week);let message='Save '+fmt(s.weekly)+' for '+weekText(week)+'? This week will be counted once in the overall total.';if(J.weekEnd(week,state)>=today())message+=' This reporting week has not yet ended; confirm that all intended submissions have been received.';if(!await confirmAction('Finalise this week?',message,'Finalise week'))return;try{J.finalise(state,week);save();render();notice('Week finalised. Your poster is ready to download.');}catch(e){notice(e.message,true);}});
 $('poster-theme').addEventListener('change',()=>{state.settings.theme=$('poster-theme').value;save();renderPoster();});
 for(const [id,type,ext]of[['download-png','image/png','png'],['download-jpeg','image/jpeg','jpg']])$(id).addEventListener('click',async()=>{
  if(exportBusy)return;
@@ -380,7 +410,7 @@ for(const [id,type,ext]of[['download-png','image/png','png'],['download-jpeg','i
   logos.draw(output,exportTheme);
   const s=J.summary(state,exportWeek),draft=!(s.final&&!s.unfinished&&!window.JaapMap.buildData(state,exportWeek).unmapped.length);
   const blob=await new Promise((resolve,reject)=>output.toBlob(value=>value?resolve(value):reject(Error('This resolution could not be generated. Try the 4K option.')),type,type==='image/jpeg'?1:undefined));
-  download(blob,'samuh-jaap-week-ending-'+J.shift(exportWeek,6)+scope+(draft?'-draft':'')+'-'+exportWidth+'x'+output.height+'.'+ext);
+  download(blob,'samuh-jaap-week-ending-'+J.weekEnd(exportWeek,state)+scope+(draft?'-draft':'')+'-'+exportWidth+'x'+output.height+'.'+ext);
  }catch(e){notice(e.message||'The image could not be generated. Try the 4K option.',true);}
  finally{if(output){output.width=0;output.height=0;}exportBusy=false;button.textContent=previousText;renderPoster();}
 });
@@ -405,12 +435,12 @@ $('reset-counts-form').addEventListener('submit',async event=>{
  }
  state=J.resetCounts(original,date);
  if(!save()){state=original;return;}
- week=J.weekOf(date);
+ week=J.weekOf(date,state);
  page=0;
  render();
  notice(hosted?'Register reset to zero in this tab. Wait for Saved to Supabase to confirm the shared reset.':'Register reset to zero.');
 });
-$('export-csv').addEventListener('click',()=>download(new Blob([J.csv(filteredRows())],{type:'text/csv;charset=utf-8'}),'samuh-jaap-'+week+'.csv'));$('backup').addEventListener('click',async()=>{try{const backup=await logos.exportState(state);download(new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),'samuh-jaap-backup-'+today()+'.json');}catch(e){notice(e.message,true);}});$('restore').addEventListener('click',()=>$('backup-file').click());$('backup-file').addEventListener('change',async()=>{const file=$('backup-file').files[0];if(!file)return;try{if(file.size>250*1024*1024)throw Error('Choose a backup smaller than 250 MB.');const raw=JSON.parse(await file.text()),restored=J.validateBackup(raw),preparedLogos=await logos.prepareRestore(raw,restored);if(!await confirmAction('Restore this backup?','Replace this browser’s current records with '+restored.rows.length+' entries from the backup? Download a backup of your current records first if you need to keep them.','Restore backup'))return;if(hosted){for(const record of preparedLogos){const oldId=record.id;record.id='asset-'+crypto.randomUUID();for(const item of [...restored.settings.branding.header,...restored.settings.branding.footer])if(item.asset===oldId)item.asset=record.id;}}await logos.restoreRecords(preparedLogos);state=restored;week=state.rows.length?J.weekOf(state.rows[state.rows.length-1].date):J.weekOf(state.settings.startDate);save();render();await logos.refresh();notice('Backup restored.');}catch(e){notice(e.message,true);}finally{$('backup-file').value='';}});
+$('export-csv').addEventListener('click',()=>download(new Blob([J.csv(filteredRows())],{type:'text/csv;charset=utf-8'}),'samuh-jaap-'+week+'.csv'));$('backup').addEventListener('click',async()=>{try{const backup=await logos.exportState(state);download(new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),'samuh-jaap-backup-'+today()+'.json');}catch(e){notice(e.message,true);}});$('restore').addEventListener('click',()=>$('backup-file').click());$('backup-file').addEventListener('change',async()=>{const file=$('backup-file').files[0];if(!file)return;try{if(file.size>250*1024*1024)throw Error('Choose a backup smaller than 250 MB.');const raw=JSON.parse(await file.text()),restored=J.validateBackup(raw),preparedLogos=await logos.prepareRestore(raw,restored);if(!await confirmAction('Restore this backup?','Replace this browser’s current records with '+restored.rows.length+' entries from the backup? Download a backup of your current records first if you need to keep them.','Restore backup'))return;if(hosted){for(const record of preparedLogos){const oldId=record.id;record.id='asset-'+crypto.randomUUID();for(const item of [...restored.settings.branding.header,...restored.settings.branding.footer])if(item.asset===oldId)item.asset=record.id;}}await logos.restoreRecords(preparedLogos);state=restored;week=state.rows.length?J.weekOf(state.rows[state.rows.length-1].date,state):J.weekOf(state.settings.startDate,state);save();render();await logos.refresh();notice('Backup restored.');}catch(e){notice(e.message,true);}finally{$('backup-file').value='';}});
 
 $('export-size').addEventListener('change',()=>{const width=Number($('export-size').value);if(![3840,5760,7680].includes(width))return;state.settings.exportWidth=width;save();renderPoster();});
 $('background-enabled').addEventListener('change',()=>{state.settings.backgroundEnabled=$('background-enabled').checked;save();renderPoster();});$('background-source').addEventListener('change',()=>{state.settings.watermarkSource=$('background-source').value;save();renderPoster();});$('background-opacity').addEventListener('input',()=>{state.settings.backgroundOpacity=Number($('background-opacity').value)/100;renderPoster();});$('background-opacity').addEventListener('change',()=>{save();renderPoster();});
