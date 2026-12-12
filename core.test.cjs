@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),J=require('./core.js');
 const msg=(day,time,name,body)=>'11/'+day+'/26, '+time+' PM - '+name+': '+body;
 const sample=[msg(22,'9:00','Older','500 - Adelaide'),msg(23,'9:00','A','1,500 - Adelaide'),msg(24,'9:00','A','890 - Adelaide'),msg(24,'9:01','B','108 - Sydney')].join('\n');
-test('daily counts are added, even when the next day is lower; older period excluded',()=>{const r=J.importChat(J.fresh(),sample,'chat.txt');assert.equal(r.result.added,3);assert.equal(r.result.beforeStart,1);assert.equal(J.summary(r.state,'2026-11-23').weekly,2498);});
+test('daily counts are added, even when the next day is lower; older period excluded',()=>{const r=J.importChat(J.fresh(),sample,'chat.txt');assert.equal(r.result.added,3);assert.equal(r.result.beforeStart,1);assert.equal(J.summary(r.state,'2026-11-21').weekly,2498);});
 test('same export does not duplicate counts or overwrite review decisions',()=>{let s=J.importChat(J.fresh(),sample).state;s.rows[0].status='excluded';s.rows[0].reviewed=true;const second=J.importChat(s,sample);assert.equal(second.result.added,0);assert.equal(second.result.duplicate,3);assert.equal(second.state.rows.length,3);assert.equal(second.state.rows[0].status,'excluded');});
 test('message edits reopen unreviewed drafts while finalised rows are protected',()=>{
  const state=J.importChat(J.fresh(),sample).state;
@@ -10,7 +10,7 @@ test('message edits reopen unreviewed drafts while finalised rows are protected'
  const draft=J.importChat(state,edited);
  assert.equal(draft.result.updated,1);
  assert.equal(draft.state.rows[0].status,'pending');
- J.finalise(state,'2026-11-23');
+ J.finalise(state,'2026-11-21');
  const published=J.importChat(state,edited);
  assert.equal(published.result.updated,0);
  assert.equal(published.result.protectedMessages,1);
@@ -80,8 +80,8 @@ test('relationship labels and explicit or shared locations apply to the right pe
   ['Test Child',1240,'Adelaide'],['Sample Relative',1357,'Adelaide'],['Mother',10798,'Nairobi']
  ]);
  assert.equal(J.sum(state.rows),18191);
- assert.equal(require('./map.js').buildData(state,'2026-11-23').unassigned,116);
- assert.doesNotThrow(()=>J.finalise(state,'2026-11-23'));
+ assert.equal(require('./map.js').buildData(state,'2026-11-21').unassigned,116);
+ assert.doesNotThrow(()=>J.finalise(state,'2026-11-21'));
 });
 test('reviewed family alias and location are reused only for its submitter',()=>{
  const existing=J.importChat(J.fresh(),msg(23,'9:00','A','Test Relative 540 - Adelaide')).state;
@@ -107,15 +107,15 @@ test('reimporting an existing reviewed multi-count message preserves the legacy 
  const base=J.extractRow(J.parseChat(input).messages[0]);
  const state=J.fresh();
  state.rows=[{...base,status:'included',count:216,reviewed:true}];
- J.finalise(state,'2026-11-23');
+ J.finalise(state,'2026-11-21');
  const updated=J.importChat(state,input).state;
  assert.deepEqual(updated.rows,state.rows);
- assert.equal(updated.weeks['2026-11-23'].stale,false);
+ assert.equal(updated.weeks['2026-11-21'].stale,false);
 });
 test('reset clears test totals and sets the go-live date while preserving settings',()=>{
  const state=J.importChat(J.fresh(),sample).state;
  state.settings.openingBalance=1234;
- J.finalise(state,'2026-11-23');
+ J.finalise(state,'2026-11-21');
  const reset=J.resetCounts(state,'2026-11-26');
  assert.equal(reset.settings.openingBalance,0);
  assert.equal(reset.settings.startDate,'2026-11-26');
@@ -123,7 +123,7 @@ test('reset clears test totals and sets the go-live date while preserving settin
  assert.deepEqual(reset.settings.branding,state.settings.branding);
  assert.deepEqual(reset.weeks,{});
  assert.equal(reset.imports.length,0);
- assert.equal(J.summary(reset,'2026-11-23').overall,0);
+ assert.equal(J.summary(reset,'2026-11-21').overall,0);
  assert.equal(J.importChat(reset,sample).state.rows.length,0);
  assert.equal(state.rows.length,3);
 });
@@ -131,19 +131,19 @@ test('reset clears test totals and sets the go-live date while preserving settin
 test('media and system notices are ignored',()=>{const input=msg(23,'9:00','A','<Media omitted>')+'\n11/23/26, 9:01 PM - Someone changed the group name';assert.equal(J.importChat(J.fresh(),input).state.rows.length,0);});
 test('iPhone day-first exports and Unicode timestamp spaces parse',()=>{const p=J.parseChat('[23/11/26, 21:30:00] A: 1,080 - Adelaide\n[24/11/26, 9:30\u202fPM] B: 324 - Sydney');assert.equal(p.format,'dmy');assert.equal(p.messages[0].date,'2026-11-23');assert.equal(p.messages[1].sender,'B');});
 test('ambiguous dates require explicit selection; invalid dates are rejected',()=>{assert.throws(()=>J.parseChat('1/2/26, 9:00 PM - A: 100'),/date format/);assert.equal(J.parseChat('1/2/26, 9:00 PM - A: 100','dmy').messages[0].date,'2026-02-01');assert.throws(()=>J.parseChat('11/31/26, 9:00 PM - A: 100'),/Invalid date/);});
-test('week boundaries include Sunday and begin again on Monday',()=>{assert.equal(J.weekOf('2026-11-29'),'2026-11-23');assert.equal(J.weekOf('2026-11-30'),'2026-11-30');});
-test('finalising or redownloading cannot add a week twice; future weeks excluded',()=>{const s=J.importChat(J.fresh(),sample+'\n'+msg(30,'9:00','A','200 - Adelaide')).state;s.settings.openingBalance=100;J.finalise(s,'2026-11-23');J.finalise(s,'2026-11-23');assert.equal(J.summary(s,'2026-11-23').overall,2598);J.finalise(s,'2026-11-30');assert.equal(J.summary(s,'2026-11-30').overall,2798);assert.equal(J.summary(s,'2026-11-23').overall,2598);});
-test('pending review blocks finalising and unfinished earlier weeks are visible',()=>{const s=J.importChat(J.fresh(),sample+'\n'+msg(30,'9:00','A','200')).state;assert.throws(()=>J.finalise(s,'2026-11-30'),/flagged/);assert.equal(J.summary(s,'2026-11-30').unfinished,1);});
-test('backup roundtrip preserves data; malformed records are rejected',()=>{const s=J.importChat(J.fresh(),sample).state;J.finalise(s,'2026-11-23');assert.deepEqual(J.validateBackup(JSON.parse(JSON.stringify(s))),s);const bad=JSON.parse(JSON.stringify(s));bad.rows[0].count=-1;assert.throws(()=>J.validateBackup(bad),/invalid count/);});
+test('week boundaries include Friday and begin again on Saturday',()=>{assert.equal(J.weekOf('2026-11-27'),'2026-11-21');assert.equal(J.weekOf('2026-11-28'),'2026-11-28');});
+test('finalising or redownloading cannot add a week twice; future weeks excluded',()=>{const s=J.importChat(J.fresh(),sample+'\n'+msg(30,'9:00','A','200 - Adelaide')).state;s.settings.openingBalance=100;J.finalise(s,'2026-11-21');J.finalise(s,'2026-11-21');assert.equal(J.summary(s,'2026-11-21').overall,2598);J.finalise(s,'2026-11-28');assert.equal(J.summary(s,'2026-11-28').overall,2798);assert.equal(J.summary(s,'2026-11-21').overall,2598);});
+test('pending review blocks finalising and unfinished earlier weeks are visible',()=>{const s=J.importChat(J.fresh(),sample+'\n'+msg(30,'9:00','A','200')).state;assert.throws(()=>J.finalise(s,'2026-11-28'),/flagged/);assert.equal(J.summary(s,'2026-11-28').unfinished,1);});
+test('backup roundtrip preserves data; malformed records are rejected',()=>{const s=J.importChat(J.fresh(),sample).state;J.finalise(s,'2026-11-21');assert.deepEqual(J.validateBackup(JSON.parse(JSON.stringify(s))),s);const bad=JSON.parse(JSON.stringify(s));bad.rows[0].count=-1;assert.throws(()=>J.validateBackup(bad),/invalid count/);});
 test('CSV quotes text and neutralises spreadsheet formula prefixes',()=>{const row=J.importChat(J.fresh(),sample).state.rows[0];row.person='=1+1';row.body='hello, "there"';const csv=J.csv([row]);assert(csv.includes(String.fromCharCode(39)+'=1+1'));assert(csv.includes('"hello, ""there"""'));});
 test('actual chat regression (optional)',{skip:!process.env.JAAP_CHAT_FIXTURE},()=>{const raw=require('node:fs').readFileSync(process.env.JAAP_CHAT_FIXTURE,'utf8'),r=J.importChat(J.fresh(),raw,'chat.txt');assert.equal(r.state.rows.length,28);const numeric=r.state.rows.filter(x=>x.unit==='count');assert.equal(numeric.reduce((n,x)=>n+x.count,0),54973);assert.equal(r.state.rows.filter(x=>x.unit==='mala').length,1);assert.equal(J.importChat(r.state,raw).state.rows.length,28);});
 
 const M=require('./map.js');
 test('map brightness grows monotonically against a fixed target',()=>{const values=[0,108,540,1000,10000,50000,100000].map(n=>M.intensity(n,100000));assert(values.every((v,i)=>!i||v>values[i-1]));assert.equal(M.intensity(200000,100000),1);assert.equal(M.intensity(540,100000),M.intensity(540,100000));});
-test('overall map combines finalised previous weeks with selected daily counts',()=>{const s=J.importChat(J.fresh(),sample+'\n11/30/26, 9:00 PM - C: 324 - Sydney').state;J.finalise(s,'2026-11-23');const data=M.buildData(s,'2026-11-30');assert.equal(data.locations.find(l=>l.name==='Sydney').count,432);assert.equal(data.locations.reduce((n,l)=>n+l.count,0),2822);s.settings.mapBasis='weekly';assert.equal(M.buildData(s,'2026-11-30').locations[0].count,324);});
-test('map excludes unfinished earlier weeks and future submissions',()=>{const s=J.importChat(J.fresh(),sample+'\n11/30/26, 9:00 PM - C: 324 - Sydney').state;assert.equal(M.buildData(s,'2026-11-30').locations.reduce((n,l)=>n+l.count,0),324);assert.equal(M.buildData(s,'2026-11-23').locations.reduce((n,l)=>n+l.count,0),2498);});
+test('overall map combines finalised previous weeks with selected daily counts',()=>{const s=J.importChat(J.fresh(),sample+'\n11/30/26, 9:00 PM - C: 324 - Sydney').state;J.finalise(s,'2026-11-21');const data=M.buildData(s,'2026-11-28');assert.equal(data.locations.find(l=>l.name==='Sydney').count,432);assert.equal(data.locations.reduce((n,l)=>n+l.count,0),2822);s.settings.mapBasis='weekly';assert.equal(M.buildData(s,'2026-11-28').locations[0].count,324);});
+test('map excludes unfinished earlier weeks and future submissions',()=>{const s=J.importChat(J.fresh(),sample+'\n11/30/26, 9:00 PM - C: 324 - Sydney').state;assert.equal(M.buildData(s,'2026-11-28').locations.reduce((n,l)=>n+l.count,0),324);assert.equal(M.buildData(s,'2026-11-21').locations.reduce((n,l)=>n+l.count,0),2498);});
 test('known location colours are stable and Maitland is in NSW',()=>{assert.equal(M.resolve('Maitland').lon,151.55);assert.equal(M.resolve('Sydney').hue,M.resolve('Sydney').hue);assert.notEqual(M.resolve('Sydney').hue,M.resolve('Adelaide').hue);const p=M.project(151.55,-32.7333);assert(p.x>1600&&p.y>700);});
-test('unknown locations need explicit coordinates; overrides roundtrip in backup',()=>{const s=J.importChat(J.fresh(),'11/23/26, 9:00 PM - A: 108 - Testtown').state;assert.equal(M.buildData(s,'2026-11-23').unmapped.length,1);s.settings.locations.Testtown={lat:-20,lon:150,hue:75};assert.equal(M.buildData(s,'2026-11-23').unmapped.length,0);assert.equal(J.validateBackup(JSON.parse(JSON.stringify(s))).settings.locations.Testtown.lon,150);s.settings.locations.Testtown.lat=91;assert.throws(()=>J.validateBackup(s),/coordinates/);});
+test('unknown locations need explicit coordinates; overrides roundtrip in backup',()=>{const s=J.importChat(J.fresh(),'11/23/26, 9:00 PM - A: 108 - Testtown').state;assert.equal(M.buildData(s,'2026-11-21').unmapped.length,1);s.settings.locations.Testtown={lat:-20,lon:150,hue:75};assert.equal(M.buildData(s,'2026-11-21').unmapped.length,0);assert.equal(J.validateBackup(JSON.parse(JSON.stringify(s))).settings.locations.Testtown.lon,150);s.settings.locations.Testtown.lat=91;assert.throws(()=>J.validateBackup(s),/coordinates/);});
 test('map geometry is bundled and colour conversion remains valid',()=>{const world=require('./world-map.js');assert(world.length>100);for(const h of[0,12,43,151,190,275,359]){assert(/^#[0-9a-f]{6}$/.test(M.hueToHex(h)));assert(Number.isFinite(M.hexToHue(M.hueToHex(h))));}});
 
 test('shared goal defaults to five million and older backups gain it safely',()=>{assert.equal(J.fresh().settings.goal,5000000);const s=J.importChat(J.fresh(),sample).state;delete s.settings.goal;assert.equal(J.validateBackup(JSON.parse(JSON.stringify(s))).settings.goal,5000000);s.settings.goal=0;assert.throws(()=>J.validateBackup(s),/target/);});
@@ -167,7 +167,7 @@ test('exporter name attributes their own and family submissions on import',()=>{
   ['Sample Exporter','Sample Exporter','ladies','included'],
   ['Example Child','Sample Exporter','ladies','included']
  ]);
- assert.equal(J.summary(state,'2026-11-23').weekly,510);
+ assert.equal(J.summary(state,'2026-11-21').weekly,510);
  assert.equal(J.importChat(state,input,'group-export.txt',{group:'ladies',exporter:'Sample Exporter'}).result.duplicate,2);
 });
 test('unknown exporters remain for review and can be named on reimport or from a review',()=>{
@@ -299,8 +299,8 @@ test('Adelaide aliases are accepted in WhatsApp text and combined with legacy sp
  ]);
  state.rows[0].location='ADE';
  state.rows[1].location='adl';
- assert.equal(J.summary(state,'2026-11-23').locations.Adelaide,800);
- assert.deepEqual(M.buildData(state,'2026-11-23').locations.map(location=>[location.name,location.count]),[['Adelaide',800],['Nairobi',125]]);
+ assert.equal(J.summary(state,'2026-11-21').locations.Adelaide,800);
+ assert.deepEqual(M.buildData(state,'2026-11-21').locations.map(location=>[location.name,location.count]),[['Adelaide',800],['Nairobi',125]]);
  assert.equal(M.resolve('ADE').lat,M.resolve('Adelaide').lat);
  assert(J.csv([state.rows[0]]).includes('"Adelaide"'));
 });
@@ -313,7 +313,7 @@ test('all counts through the selected week include past drafts, exclude review a
  const state=J.importChat(J.fresh(),raw).state;
  state.rows.find(row=>row.location==='Perth').status='pending';
  const before=JSON.stringify(state.weeks);
- const week='2026-11-30';
+ const week='2026-11-28';
  assert.equal(M.buildData(state,week).count,175);
  state.settings.mapBasis='to-date';
  state.settings.openingBalance=30;
@@ -323,15 +323,15 @@ test('all counts through the selected week include past drafts, exclude review a
  assert.equal(cumulative.latest,'2026-11-30');
  assert.deepEqual(cumulative.locations.map(location=>[location.name,location.count]),[['Adelaide',420],['Sydney',175]]);
  assert.equal(JSON.stringify(state.weeks),before);
- assert.equal(J.summary(state,week).overall,205);
- assert.equal(M.buildData(state,'2026-11-23').count,420);
+ assert.equal(J.summary(state,week).overall,625);
+ assert.equal(M.buildData(state,'2026-11-21').count,420);
  assert.equal(J.validateBackup(state).settings.mapBasis,'to-date');
 });
 test('counts-only location labels use smaller cards with the same pins',()=>{
  const state=J.importChat(J.fresh(),[msg(23,'8:10','Example One','125 Adelaide'),msg(23,'8:11','Example Two','400 Sydney')].join('\n')).state;
- const normal=M.layoutCities(M.buildData(state,'2026-11-23'));
+ const normal=M.layoutCities(M.buildData(state,'2026-11-21'));
  state.settings.showLocationNames=false;
- const compact=M.layoutCities(M.buildData(state,'2026-11-23'));
+ const compact=M.layoutCities(M.buildData(state,'2026-11-21'));
  assert.equal(compact.labels.length,normal.labels.length);
  assert(compact.labels.every((item,i)=>item.r.w<normal.labels[i].r.w && item.r.h<normal.labels[i].r.h));
  assert.deepEqual(compact.labels.map(item=>item.p),normal.labels.map(item=>item.p));
@@ -397,7 +397,7 @@ test('ranked city lists show all cities in descending order on either side of th
  for(const side of ['left','right']){
   state.settings.posterMapLayout='list-'+side;
   state.settings.showLocationNames=false;
-  const {labels,key}=M.layoutCities(M.buildData(state,'2026-11-23'));
+  const {labels,key}=M.layoutCities(M.buildData(state,'2026-11-21'));
   assert.equal(labels.length,0);
   assert.equal(key.ranked,true);
   assert(key.panel.w<400&&key.panel.h<190);
@@ -413,48 +413,41 @@ test('ranked city lists show all cities in descending order on either side of th
 });
 
 
-test('Saturday reporting cuts over after Friday with earlier published weeks intact',()=>{
- const exportText=[
-  '12/04/26, 9:00 PM - Example One: 130 Adelaide',
-  '12/05/26, 9:00 PM - Example One: 210 Adelaide',
-  '12/06/26, 9:00 PM - Example One: 330 Adelaide',
-  '12/07/26, 9:00 PM - Example One: 440 Adelaide',
-  '12/11/26, 11:58 PM - Example One: 570 Adelaide',
-  '12/12/26, 12:01 AM - Example One: 680 Adelaide',
-  '12/18/26, 11:58 PM - Example One: 790 Adelaide',
-  '12/19/26, 12:01 AM - Example One: 880 Adelaide'
+test('Saturday reporting regroups original archive dates without modifying submissions',()=>{
+ const text=[
+  '11/23/26, 9:00 PM - Example: 100 Adelaide',
+  '11/28/26, 9:00 PM - Example: 200 Adelaide',
+  '12/04/26, 9:00 PM - Example: 300 Adelaide',
+  '12/05/26, 9:00 PM - Example: 400 Adelaide',
+  '12/06/26, 9:00 PM - Example: 500 Adelaide',
+  '12/11/26, 11:58 PM - Example: 600 Adelaide',
+  '12/12/26, 12:01 AM - Example: 700 Adelaide'
  ].join('\n');
- const state=J.importChat(J.fresh(),exportText).state;
- J.finalise(state,'2026-11-30');
- delete state.weeks['2026-11-30'].end;
- const old=JSON.stringify(state.weeks['2026-11-30']);
- const restored=J.validateBackup(state);
- assert.equal(J.weekEnd('2026-11-30',restored),'2026-12-06');
- assert.equal(J.weekEnd('2026-12-07',restored),'2026-12-11');
- assert.equal(J.weekOf('2026-12-12',restored),'2026-12-12');
- assert.equal(J.weekEnd('2026-12-12',restored),'2026-12-18');
- assert.equal(J.weekOf('2026-12-19',restored),'2026-12-19');
- assert.equal(J.summary(restored,'2026-11-30').weekly,670);
- assert.equal(J.summary(restored,'2026-12-07').weekly,1010);
- J.finalise(restored,'2026-12-07');
- const reopened=J.validateBackup(restored);
- assert.equal(J.weekEnd('2026-12-07',reopened),'2026-12-11');
- assert.equal(J.weekOf('2026-12-12',reopened),'2026-12-12');
- assert.equal(JSON.stringify(reopened.weeks['2026-11-30']),old);
- assert.equal(J.summary(reopened,'2026-12-12').overall,3150);
- assert.equal(J.summary(reopened,'2026-12-12').weekly,1470);
- reopened.settings.mapBasis='to-date';
- assert.equal(M.buildData(reopened,'2026-12-07').count,1680);
- assert.equal(M.buildData(reopened,'2026-12-12').count,3150);
- assert.match(J.weekRange('2026-12-12',reopened),/Sat.*12 Dec.*Fri.*18 Dec.*2026/);
-});
-test('a later archive created by the Monday calendar retains its original dates',()=>{
- const state=J.fresh();
- state.weeks={'2026-12-07':{total:0,signature:'[]',stale:false}};
- assert.equal(J.weekOf('2026-12-12',state),'2026-12-07');
- assert.equal(J.weekEnd('2026-12-07',state),'2026-12-13');
- assert.equal(J.weekEnd('2026-12-14',state),'2026-12-18');
- assert.equal(J.weekOf('2026-12-19',state),'2026-12-19');
+ const legacy=J.importChat(J.fresh(),text).state;
+ function archived(start,end){
+  const rows=legacy.rows.filter(row=>row.date>=start&&row.date<=end);
+  return {total:J.sum(rows),signature:JSON.stringify(rows.map(r=>[r.id,r.date,r.person,r.location,r.status,r.unit,r.count,r.fingerprint]).sort((a,b)=>a[0].localeCompare(b[0]))),stale:false,finalisedAt:'2026-12-12T00:00:00.000Z'};
+ }
+ legacy.weeks['2026-11-23']=archived('2026-11-23','2026-11-29');
+ legacy.weeks['2026-11-30']=archived('2026-11-30','2026-12-06');
+ const state=J.validateBackup(legacy);
+ assert.deepEqual(state.rows,legacy.rows);
+ assert.deepEqual(state.legacyWeeks,legacy.weeks);
+ assert.deepEqual(Object.keys(state.weeks),['2026-11-21','2026-11-28']);
+ assert.equal(J.summary(state,'2026-11-21').weekly,100);
+ assert.equal(J.summary(state,'2026-11-28').weekly,500);
+ assert.equal(J.summary(state,'2026-12-05').weekly,1500);
+ assert.equal(J.summary(state,'2026-12-05').final,false);
+ assert.equal(J.summary(state,'2026-12-12').overall,2800);
+ assert.equal(J.weekEnd('2026-12-05'),'2026-12-11');
+ assert.match(J.weekRange('2026-12-05'),/Sat.*5 Dec.*Fri.*11 Dec/);
+ const reimport=J.importChat(state,text.replace('500 Adelaide','999 Adelaide')+'\n12/06/26, 9:50 PM - Late: 850 Adelaide');
+ assert.equal(reimport.result.protectedMessages,2);
+ assert.deepEqual(reimport.state.rows,state.rows);
+ J.finalise(state,'2026-12-05');
+ assert.equal(J.summary(state,'2026-12-12').overall,2800);
+ assert.deepEqual(J.validateBackup(JSON.parse(JSON.stringify(state))),state);
+ assert.equal(J.resetCounts(state,'2026-12-12').legacyWeeks,undefined);
 });
 test('an exact file re-import is a no-op across naming, date settings and groups',()=>{
  const state=J.importChat(J.fresh(),sample,'first.txt',{fileHash:'a'.repeat(64),group:'original'}).state;
