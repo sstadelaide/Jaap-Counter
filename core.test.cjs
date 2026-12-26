@@ -475,3 +475,29 @@ test('an open week can still attribute a You entry on an exact file re-import',(
  assert.equal(named.rows[0].status,'included');
  assert.equal(J.importChat(named,raw,'chat.txt',{fileHash,exporter:'Different Person'}).result.alreadyImported,true);
 });
+
+test('family totals and sender-first counts import with an explicit location or India default',()=>{
+ const msg=(sender,body)=>'12/25/26, 8:10 PM - '+sender+': '+body;
+ const importRows=(sender,body)=>J.importChat(J.fresh(),msg(sender,body)).state.rows;
+ const fields=rows=>rows.map(r=>[r.person,r.count,r.location,r.status]);
+ const family='Jay shree Swaminarayan\n20,179 Family ADL';
+ assert.deepEqual(fields(importRows('Example Sender',family)),[['Example Sender Family',20179,'Adelaide','included']]);
+ assert.deepEqual(fields(importRows('Example Sender','1200 jaap\nSon 325\nFather 275\nADL')),[
+  ['Example Sender',1200,'Adelaide','included'],['Son',325,'Adelaide','included'],['Father',275,'Adelaide','included']]);
+ const phone='+91 98765 43210';
+ assert.deepEqual(fields(importRows(phone,'1200 jaap son 325 father 275')),[
+  [phone,1200,'India','included'],['Son',325,'India','included'],['Father',275,'India','included']]);
+ assert.deepEqual(fields(importRows(phone,'324 ADL')),[[phone,324,'Adelaide','included']]);
+ assert.deepEqual(fields(importRows(phone,'324')),[[phone,324,'India','included']]);
+ assert.equal(importRows('Example Sender','517 Adelaide (Mum and Dad)')[0].status,'pending');
+ assert.equal(importRows(phone,'Please correct 324')[0].status,'pending');
+ const old=J.fresh();
+ const first=J.extractRow(J.parseChat(msg('Example Sender',family)).messages[0]);
+ old.rows=[{...first,status:'pending',splitRequired:true,warnings:['This total covers several people. Enter one confirmed count per person.']}];
+ const updated=J.validateBackup(old);
+ assert.deepEqual(fields(updated.rows),[['Example Sender Family',20179,'Adelaide','included']]);
+ assert.equal(J.sum(J.importChat(updated,msg('Example Sender',family)).state.rows),20179);
+ assert.deepEqual(J.validateBackup(JSON.parse(JSON.stringify(updated))),updated);
+ old.rows[0].reviewed=true;
+ assert.deepEqual(J.validateBackup(old).rows,old.rows);
+});

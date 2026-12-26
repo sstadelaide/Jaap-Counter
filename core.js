@@ -37,7 +37,7 @@ function parseChat(input,format='auto'){
  for(const h of headers){const year=h.year<100?2000+h.year:h.year,month=inferred==='dmy'?h.b:h.a,day=inferred==='dmy'?h.a:h.b,date=year+'-'+String(month).padStart(2,'0')+'-'+String(day).padStart(2,'0');if(!validDate(date))throw Error('Invalid date near line '+h.line+'. Check the date format in Settings.');const m=h.body.match(/^(.+?):\s([\s\S]*)$/);if(!m)continue;const sender=clean(m[1]),body=clean(m[2]),source=[date,h.time,sender].join('|'),ordinal=slots.get(source)||0;slots.set(source,ordinal+1);messages.push({id:source+'|'+ordinal,date,time:h.time,sender,body,line:h.line,fingerprint:fingerprint(canonical(body))});}
  return{messages,format:inferred,blocks:headers.length};
 }
-function extractRow(m){const body=canonical(m.body);if(!body||/<media omitted>|this message was deleted|image omitted|video omitted|audio omitted|sticker omitted/i.test(body))return null;if(/\b(?:every day|each day|daily target|pledge|will do|will chant|extra mala|from tomorrow)\b/i.test(body))return null;const nums=[...body.matchAll(/(?<![\d/])\d+(?:,\d{3})*(?![\d/])/g)];if(!nums.length)return null;const warnings=[],unit=/\bmala[s]?\b|માળા|માલા/i.test(body)?'mala':'count';if(unit==='mala')warnings.push('Reported in malas. Confirm conversion before including.');if(nums.length>1)warnings.push('Several numbers or dates. Enter the confirmed count manually.');if(/\byesterday|\btomorrow|\btill today|\btotal so far|\blast week|\bfrom onward|\bbhai\b|\bcorrection|\bcorrected|\breplace\b|\bupdated\b/i.test(body))warnings.push('Check the reporting day, person, or correction.');const location=locationOf(body);if(!location)warnings.push('Location is missing.');const count=nums.length===1?Number(nums[0][0].replace(/,/g,'')):null;if(count!==null&&(!Number.isSafeInteger(count)||count<=0))warnings.push('Enter a positive whole-number count.');return{...m,person:m.sender,location,count,unit,status:warnings.length?'pending':'included',warnings,reviewed:false,note:''};}
+function extractRow(m){const body=canonical(m.body);if(!body||/<media omitted>|this message was deleted|image omitted|video omitted|audio omitted|sticker omitted/i.test(body))return null;if(/\b(?:every day|each day|daily target|pledge|will do|will chant|extra mala|from tomorrow)\b/i.test(body))return null;const nums=[...body.matchAll(/(?<![\d/])\d+(?:,\d{3})*(?![\d/])/g)];if(!nums.length)return null;const warnings=[],unit=/\bmala[s]?\b|માળા|માલા/i.test(body)?'mala':'count';if(unit==='mala')warnings.push('Reported in malas. Confirm conversion before including.');if(nums.length>1)warnings.push('Several numbers or dates. Enter the confirmed count manually.');if(/\byesterday|\btomorrow|\btill today|\btotal so far|\blast week|\bfrom onward|\bbhai\b|\bcorrect|\bcorrection|\bcorrected|\breplace\b|\bupdated\b/i.test(body))warnings.push('Check the reporting day, person, or correction.');const location=locationOf(body);if(!location)warnings.push('Location is missing.');const count=nums.length===1?Number(nums[0][0].replace(/,/g,'')):null;if(count!==null&&(!Number.isSafeInteger(count)||count<=0))warnings.push('Enter a positive whole-number count.');return{...m,person:m.sender,location,count,unit,status:warnings.length?'pending':'included',warnings,reviewed:false,note:''};}
 const personKey = name => canonical(name).toLowerCase();
 const groupLabels = {original:'Original group',ladies:'Ladies group'};
 const groupLabel = group => groupLabels[group === 'ladies' ? 'ladies' : 'original'];
@@ -50,6 +50,7 @@ function familyKey(sender,alias,group) {
 }
 function attributeExporter(row, exporter, sourceId, selfSourceId) {
  if (isExporterPlaceholder(row.person)) row.person=exporter;
+ if (row.alias==='Family' && row.person===row.sender+' Family') row.person=exporter+' Family';
  row.sender=exporter;
  row.sourceId=sourceId;
  row.selfSourceId=selfSourceId;
@@ -130,6 +131,25 @@ function familySubtotal(line,settings) {
  }
  return {count,unit,location};
 }
+function senderLocation(sender) {
+ const phone=canonical(sender).match(/(?:^|[\s(])\+91[\s().-]*((?:\d[\s().-]*){10})$/);
+ return phone ? 'India' : '';
+}
+const relationshipWords='mother|father|mum|mom|dad|son|daughter|child|wife|husband|grandmother|grandfather';
+const inlineRelationship=new RegExp('\\s+(?=(?:my\\s+)?(?:'+relationshipWords+')\\b)','i');
+function submissionLines(body){
+ const lines=body.split(/[\n;]+/).map(line=>withoutGreeting(canonical(line))).filter(Boolean);
+ return lines.flatMap(line=>{
+  const amounts=[...line.matchAll(countPattern)];
+  if(amounts.length<2)return [line];
+  const firstEnd=amounts[0].index+amounts[0][0].length;
+  const between=line.slice(firstEnd,amounts[1].index);
+  const boundary=between.search(new RegExp('[,–—-]?'+inlineRelationship.source,'i'));
+  if(boundary<0 || !/^\d[\d,]*(?:\s+(?:jaap|chants?|repetitions?))?$/i.test(line.slice(0,firstEnd+boundary)))return [line];
+  const end=firstEnd+boundary;
+  return [line.slice(0,end),...line.slice(end).trim().split(new RegExp('(?<=\\d)[,–—-]?'+inlineRelationship.source,'i'))];
+ });
+}
 function familyParts(line, settings, sender, group) {
  if (negativeOrDecimal.test(line)) return null;
  const numbers = [...line.matchAll(countPattern)];
@@ -139,7 +159,7 @@ function familyParts(line, settings, sender, group) {
  if (!Number.isSafeInteger(count) || count < 1) return null;
  let before = trimField(line.slice(0, number.index));
  let after = trimField(line.slice(number.index + number[0].length));
- const flags = /<|>|\b(?:total|target|grand|extra|as of|through|between|until|after|till|yesterday|today|tomorrow|week|from onward|correction|corrected|replace|updated|message)\b/i;
+ const flags = /<|>|\b(?:total|target|grand|extra|as of|through|between|until|after|till|yesterday|today|tomorrow|week|from onward|correct|correction|corrected|replace|updated|message)\b/i;
  if (flags.test(before) || flags.test(after)) return null;
  const unit = /\bmalas?\b|માળા|માલા/i.test(line) ? 'mala' : 'count';
  after = trimField(after.replace(/\b(?:malas?|jaap|chants?|repetitions?)\b|માળા|માલા/gi, ''));
@@ -172,7 +192,7 @@ function familyParts(line, settings, sender, group) {
 function extractRows(message, settings) {
  const base = extractRow(message);
  if (!base) return [];
- const lines = message.body.split('\n').map(line => withoutGreeting(canonical(line))).filter(Boolean);
+ const lines = submissionLines(message.body);
  let sharedLocation = '';
  if (lines.some(line => /^\d{1,2}[\/.-]\d{1,2}(?:[\/.-]\d{2,4})?$/.test(line))) {
   base.status = 'pending';
@@ -198,6 +218,15 @@ function extractRows(message, settings) {
  const parts=lines.map(line=>familyParts(line,settings,message.sender,message.group));
  const unclear=!parts.length||parts.some(part=>!part);
  const sharedLabel=/^(?:parents|children|kids|family|both(?: of them)?)$/i;
+ const defaultLocation=senderLocation(message.sender);
+ const only=parts.length===1&&!suppliedTotal ? parts[0] : null;
+ if(only?.unit==='count' && /^family$/i.test(only.label) &&
+    (only.location||sharedLocation||defaultLocation) &&
+    base.warnings.every(warning=>warning==='Location is missing.')){
+  return [{...base,sourceId:message.id,alias:'Family',person:message.sender+' Family',
+   count:only.count,location:only.location||sharedLocation||defaultLocation,
+   status:'included',warnings:[]}];
+ }
  const combinedLine=parts.some(part=>part&&(multipleNames.test(part.label)||sharedLabel.test(part.label))) || lines.some(line=>{
   const count=line.match(countPattern);
   const prefix=count ? line.slice(0,line.indexOf(count[0])) : line;
@@ -218,14 +247,14 @@ function extractRows(message, settings) {
  const totalWarning=suppliedTotal && (suppliedTotal.count!==listedCount||parts.some(part=>part.unit!==suppliedTotal.unit)) ?
   'The listed counts do not match the stated total. Confirm each person’s count.' : '';
  if (parts.length > 1 && !hasNames && parts.filter(part => !part.label).length > 1) return [base];
- if (parts.length === 1 && !hasNames && !parts[0].location) return [base];
+ if (parts.length === 1 && !hasNames && !parts[0].location && !sharedLocation && !defaultLocation) return [base];
  const occurrences = new Map();
  return parts.map(part => {
   const alias = /^(?:me|mine|myself|self)$/i.test(part.label) ? '' : part.label;
   const profile = alias ? settings.family?.[familyKey(message.sender,alias,message.group)] : null;
   const label = alias ? alias[0].toUpperCase() + alias.slice(1) : '';
   const person = profile?.person || label || message.sender;
-  const location = canonicalLocation(part.location || sharedLocation || profile?.location);
+  const location = canonicalLocation(part.location || sharedLocation || profile?.location || defaultLocation);
   const aliasKey = personKey(alias);
   const ordinal = occurrences.get(aliasKey) || 0;
   occurrences.set(aliasKey, ordinal + 1);
@@ -291,6 +320,32 @@ function clearSameDayReview(row) {
   return;
  }
  if(row.unit==='count'&&Number.isSafeInteger(row.count)&&row.count>0)row.status='included';
+}
+function resolveClearPendingSubmissions(state){
+ const bySource=new Map();
+ for(const row of state.rows){
+  const key=personKey(row.sourceId||row.id);
+  if(!bySource.has(key))bySource.set(key,[]);
+  bySource.get(key).push(row);
+ }
+ const warningsEligible=new Set([splitWarning,'Location is missing.',
+  'Several numbers or dates. Enter the confirmed count manually.']);
+ const reservedIds=new Set(state.rows.map(row=>row.id));
+ state.rows=state.rows.flatMap(row=>{
+  if(row.status!=='pending'||row.reviewed||row.note||isExporterPlaceholder(row.sender)||
+     lockedDate(state,row.date)||row.date<state.settings.startDate||!row.warnings.length||
+     row.warnings.some(warning=>!warningsEligible.has(warning)))return [row];
+  const sourceId=row.sourceId||row.id;
+  if(bySource.get(personKey(sourceId)).length!==1)return [row];
+  const message={id:sourceId,date:row.date,time:row.time,sender:row.sender,body:row.body,
+   line:row.line,fingerprint:row.fingerprint,...(row.group?{group:row.group}:{}),...(row.selfSourceId?{selfSourceId:row.selfSourceId}:{})};
+  const parsed=extractRows(message,state.settings);
+  const safe=parsed.length>1 || parsed[0]?.alias==='Family' ||
+   (senderLocation(row.sender)&&parsed[0]?.count===row.count&&parsed[0]?.location);
+  if(!safe||parsed.some(entry=>entry.status!=='included'||(entry.id!==row.id&&reservedIds.has(entry.id))))return [row];
+  for(const entry of parsed)reservedIds.add(entry.id);
+  return parsed;
+ });
 }
 function importChat(state,input,fileName,options={}) {
  const group=options.group ?? 'original';
@@ -540,7 +595,7 @@ if(d.legacyWeeks!==undefined){
  if(!d.legacyWeeks||typeof d.legacyWeeks!=='object'||Array.isArray(d.legacyWeeks))throw Error('Invalid previous reporting weeks.');
  for(const [k,w] of Object.entries(d.legacyWeeks))validateSavedWeek(k,w,true);
 }
-if(d.settings.goal!==undefined&&(!Number.isSafeInteger(d.settings.goal)||d.settings.goal<1))throw Error('Invalid shared Jaap target.');if(d.settings.glowTarget!==undefined&&(!Number.isSafeInteger(d.settings.glowTarget)||d.settings.glowTarget<1))throw Error('Invalid map brightness target.');if(d.settings.mapBasis!==undefined&&!['weekly','overall','to-date'].includes(d.settings.mapBasis))throw Error('Invalid map count basis.');if(d.settings.locations!==undefined){if(!d.settings.locations||typeof d.settings.locations!=='object'||Array.isArray(d.settings.locations))throw Error('Invalid map locations.');for(const v of Object.values(d.settings.locations))if(!v||!Number.isFinite(v.lat)||v.lat<-90||v.lat>90||!Number.isFinite(v.lon)||v.lon<-180||v.lon>180||!Number.isFinite(v.hue)||v.hue<0||v.hue>=360)throw Error('Invalid map coordinates or colour.');}const recordState={...d};delete recordState.logoAssets;const out=JSON.parse(JSON.stringify(recordState));out.settings={...fresh().settings,...out.settings};if(d.settings.designVersion===undefined){out.settings.theme='anniversary';out.settings.designVersion=1;}const regrouped=regroupLegacyWeeks(out);if(!regrouped)for(const row of out.rows){if(!lockedDate(out,row.date))clearSameDayReview(row);}invalidateWeeks(out);return out;}
+if(d.settings.goal!==undefined&&(!Number.isSafeInteger(d.settings.goal)||d.settings.goal<1))throw Error('Invalid shared Jaap target.');if(d.settings.glowTarget!==undefined&&(!Number.isSafeInteger(d.settings.glowTarget)||d.settings.glowTarget<1))throw Error('Invalid map brightness target.');if(d.settings.mapBasis!==undefined&&!['weekly','overall','to-date'].includes(d.settings.mapBasis))throw Error('Invalid map count basis.');if(d.settings.locations!==undefined){if(!d.settings.locations||typeof d.settings.locations!=='object'||Array.isArray(d.settings.locations))throw Error('Invalid map locations.');for(const v of Object.values(d.settings.locations))if(!v||!Number.isFinite(v.lat)||v.lat<-90||v.lat>90||!Number.isFinite(v.lon)||v.lon<-180||v.lon>180||!Number.isFinite(v.hue)||v.hue<0||v.hue>=360)throw Error('Invalid map coordinates or colour.');}const recordState={...d};delete recordState.logoAssets;const out=JSON.parse(JSON.stringify(recordState));out.settings={...fresh().settings,...out.settings};if(d.settings.designVersion===undefined){out.settings.theme='anniversary';out.settings.designVersion=1;}const regrouped=regroupLegacyWeeks(out);if(!regrouped)for(const row of out.rows){if(!lockedDate(out,row.date))clearSameDayReview(row);}resolveClearPendingSubmissions(out);invalidateWeeks(out);return out;}
 function csv(rows){const q=v=>{let s=String(v??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"';};return'\ufeff'+[['Date','Member','Submitted by','WhatsApp group','Location','Count','Unit','Status','Notes','Original message'],...rows.map(r=>[r.date,r.person,r.sender,groupLabel(r.group),canonicalLocation(r.location),r.count,r.unit,r.status,r.note,r.body])].map(r=>r.map(q).join(',')).join('\r\n');}
 return{defaultBranding,validateBranding,layoutLogos,START,clean,canonical,canonicalLocation,validDate,shift,weekOf,weekEnd,weekRange,dateLabel,parseChat,importChat,extractRow,rememberFamily,resetCounts,groupLabel,canSplitFamily,splitFamilyEntry,isExporterPlaceholder,validExporterName,nameReviewedExporter,included,sum,rowsForWeek,finalise,summary,invalidateWeeks,fresh,validateBackup,csv};
 });
